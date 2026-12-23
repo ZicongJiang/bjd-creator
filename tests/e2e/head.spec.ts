@@ -81,3 +81,74 @@ test('the site opens on the published head, and every bar control works', async 
   await expect(up).toHaveText('+1.00');
   expect(errors).toEqual([]);
 });
+
+test('control lines, range and heat map follow each other, and survive undo, symmetry and saving', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto('./');
+  await page.getByRole('button', { name: '正面' }).click();
+  await page.getByLabel('热力图').check();
+  await page.getByLabel('前后', { exact: true }).fill('1.5');
+  const canvas = page.locator('canvas');
+  const dot = (id: string) => page.locator(`[data-handle="${id}"]`);
+  const place = async (id: string): Promise<{ x: number; y: number }> => {
+    const box = (await dot(id).boundingBox())!;
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  };
+  const drag = async (id: string, dx: number, dy: number): Promise<void> => {
+    const { x, y } = await place(id);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx / 2, y + dy / 2);
+    await page.mouse.move(x + dx, y + dy);
+    await page.mouse.up();
+  };
+  await expect(page.locator('.handle')).toHaveCount(10);
+
+  // Moving the crossing carries the whole cross along, on both sides.
+  const start = { c: await place('L:center'), r: await place('R:center'), v: await place('L:v1') };
+  const before = await canvas.screenshot();
+  await drag('L:center', -20, -30);
+  const moved = { c: await place('L:center'), r: await place('R:center'), v: await place('L:v1') };
+  expect(Math.hypot(moved.c.x - start.c.x + 20, moved.c.y - start.c.y + 30)).toBeLessThan(4);
+  expect(Math.abs(moved.r.x - start.r.x - 20)).toBeLessThan(4);
+  expect(moved.v.y).toBeLessThan(start.v.y - 10);
+  expect(before.equals(await canvas.screenshot())).toBe(false);
+  await page.getByRole('button', { name: '撤销' }).click();
+  expect(Math.abs((await place('L:center')).x - start.c.x)).toBeLessThan(1);
+
+  // One end changes length and direction. The straight line turns as a whole.
+  const low = await place('L:v0');
+  await drag('L:v1', 25, 10);
+  expect((await place('L:v1')).x).toBeGreaterThan(start.v.x + 15);
+  expect((await place('L:v0')).x).toBeLessThan(low.x - 3);
+
+  // The range moves the ends but not the crossing.
+  const inner = await place('L:h0');
+  await page.getByLabel('影响范围').fill('70');
+  await expect(page.getByTestId('range_L')).toHaveText('70%');
+  expect((await place('L:h0')).x).toBeLessThan(inner.x + 200);
+  expect((await place('L:h0')).x).toBeGreaterThan(inner.x + 10);
+  expect(Math.abs((await place('L:center')).x - start.c.x)).toBeLessThan(1);
+
+  // Without symmetry only one side follows.
+  await page.getByLabel('对称').uncheck();
+  await page.getByLabel('影响范围右').fill('120');
+  await expect(page.getByTestId('range_L')).toHaveText('70%');
+  const waiting = page.waitForEvent('download');
+  await page.getByRole('button', { name: '保存', exact: true }).click();
+  const saved = readFileSync(await (await waiting).path());
+  await page.getByLabel('对称').check();
+  await expect(page.getByTestId('range_L')).toHaveText('120%');
+  await page.getByRole('button', { name: '重置' }).click();
+  await expect(page.getByTestId('range_L')).toHaveText('100%');
+  expect(Math.abs((await place('L:v1')).x - start.v.x)).toBeLessThan(1);
+  await page.getByTestId('import-head-project').setInputFiles({ name: 'a.json', mimeType: 'application/json', buffer: saved });
+  await expect(page.getByTestId('range_L')).toHaveText('70%');
+  await expect(page.getByTestId('range_R')).toHaveText('120%');
+  await expect(page.getByTestId('mm-browForward_L')).toHaveText('+1.50');
+
+  await page.getByLabel('控制线').uncheck();
+  await expect(page.locator('.handle')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});

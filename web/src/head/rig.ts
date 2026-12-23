@@ -1,15 +1,20 @@
-import type { TriMesh } from '../core/stl';
+import { linesError, type ControlLines } from './lines';
 
-/** Quad control cage plus one weight list per vertex group. */
+/** Quad control cage plus the default control lines of each editable region. */
 export interface HeadRig {
   format: 'bjd-head-rig';
-  version: 1;
+  version: 2;
   id: string;
   nameZh: string;
   defaultHeightMm: number;
   vertices: number[];
   quads: number[];
-  groups: Record<string, [number, number][]>;
+  /** Vertices that never move: the inner wall and the rims of its openings. */
+  locked: number[];
+  /** Distance from the locked vertices, in cage units, over which weights fade in. */
+  guard: number;
+  /** Lines of the doll's left side. The right side mirrors them. */
+  regions: Record<string, ControlLines>;
 }
 
 export type Side = 'L' | 'R';
@@ -64,10 +69,10 @@ export function parseRig(text: string): HeadRig {
   } catch {
     throw new RigError('不是有效的头模包');
   }
-  if (typeof data !== 'object' || data === null || data.format !== 'bjd-head-rig' || data.version !== 1) {
+  if (typeof data !== 'object' || data === null || data.format !== 'bjd-head-rig' || data.version !== 2) {
     throw new RigError('不是头模包，或版本不支持');
   }
-  const { vertices, quads, groups, id, nameZh, defaultHeightMm } = data;
+  const { vertices, quads, locked, guard, regions, id, nameZh, defaultHeightMm } = data;
   const count = Array.isArray(vertices) ? vertices.length / 3 : 0;
   if (!Array.isArray(vertices) || !Number.isInteger(count) || count < 8 || count > MAX_VERTICES
     || !vertices.every((v) => Number.isFinite(v))) throw new RigError('头模包的顶点数据不合法');
@@ -77,55 +82,63 @@ export function parseRig(text: string): HeadRig {
   }
   if (typeof id !== 'string' || typeof nameZh !== 'string' || typeof defaultHeightMm !== 'number'
     || !(defaultHeightMm > 0)) throw new RigError('头模包缺少名称或尺寸');
+  if (!Array.isArray(locked) || !locked.every(isIndex) || typeof guard !== 'number' || !(guard > 0)) {
+    throw new RigError('头模包的锁定区域不合法');
+  }
   for (const { region } of HEAD_CONTROLS) {
-    for (const side of ['L', 'R'] as const) {
-      const list = groups?.[`${region}_${side}`];
-      if (!Array.isArray(list) || list.length === 0
-        || !list.every((e) => Array.isArray(e) && isIndex(e[0]) && e[1] >= 0 && e[1] <= 1)) {
-        throw new RigError(`头模包缺少顶点组 ${region}_${side}`);
-      }
-    }
+    const problem = linesError(regions?.[region], quads.length / 4);
+    if (problem) throw new RigError(`头模包的控制线 ${region} 不合法：${problem}`);
   }
   return data as HeadRig;
 }
 
-/** Quad mesh whose vertices carry extra channels that subdivide with the positions. */
-interface QuadMesh {
-  channels: number;
-  data: Float64Array;
+/** Which vertices one Catmull-Clark step averages. New vertices follow the old: faces, then edges. */
+interface Step {
   quads: Uint32Array;
+  nv: number;
+  nf: number;
+  edgeEnds: Uint32Array;
+  /** Edge id of each quad side. */
+  faceEdges: Uint32Array;
+  valence: Uint32Array;
 }
 
-/** One Catmull-Clark step on a closed quad mesh. */
-function subdivide(mesh: QuadMesh): QuadMesh {
-  const { channels: c, data, quads } = mesh;
-  const nv = data.length / c;
-  const nf = quads.length / 4;
+const edgeKey = (a: number, b: number, nv: number): number => Math.min(a, b) * nv + Math.max(a, b);
+
+function planStep(quads: Uint32Array, nv: number): Step {
   const edgeIds = new Map<number, number>();
   const edgeEnds: number[] = [];
   const edgeFaces: number[] = [];
-  const faceEdges = new Uint32Array(nf * 4);
-  for (let i = 0; i < nf * 4; i++) {
+  const faceEdges = new Uint32Array(quads.length);
+  const valence = new Uint32Array(nv);
+  for (let i = 0; i < quads.length; i++) {
     const a = quads[i]!;
     const b = quads[i % 4 === 3 ? i - 3 : i + 1]!;
-    const key = Math.min(a, b) * nv + Math.max(a, b);
+    const key = edgeKey(a, b, nv);
     let e = edgeIds.get(key);
     if (e === undefined) {
       e = edgeFaces.length;
       edgeIds.set(key, e);
       edgeEnds.push(a, b);
       edgeFaces.push(0);
+      valence[a]!++;
+      valence[b]!++;
     }
     edgeFaces[e]!++;
     faceEdges[i] = e;
   }
   if (edgeFaces.some((n) => n !== 2)) throw new RigError('控制网格不是封闭曲面');
+  if (valence.includes(0)) throw new RigError('控制网格含有孤立顶点');
+  return { quads, nv, nf: quads.length / 4, edgeEnds: new Uint32Array(edgeEnds), faceEdges, valence };
+}
 
-  const ne = edgeFaces.length;
+/** Refine `c` interleaved values per vertex. */
+function refine(step: Step, data: Float64Array, c: number): Float64Array {
+  const { quads, nv, nf, edgeEnds, faceEdges, valence } = step;
+  const ne = edgeEnds.length / 2;
   const out = new Float64Array((nv + nf + ne) * c);
   const faceAt = nv * c;
   const edgeAt = (nv + nf) * c;
-  const valence = new Uint32Array(nv);
   const faceSum = new Float64Array(nv * c);
   const midSum = new Float64Array(nv * c);
   for (let f = 0; f < nf; f++) {
@@ -143,8 +156,6 @@ function subdivide(mesh: QuadMesh): QuadMesh {
   for (let e = 0; e < ne; e++) {
     const a = edgeEnds[e * 2]!;
     const b = edgeEnds[e * 2 + 1]!;
-    valence[a]!++;
-    valence[b]!++;
     for (let j = 0; j < c; j++) {
       const mid = (data[a * c + j]! + data[b * c + j]!) / 2;
       out[edgeAt + e * c + j]! += mid / 2;
@@ -154,11 +165,15 @@ function subdivide(mesh: QuadMesh): QuadMesh {
   }
   for (let v = 0; v < nv; v++) {
     const n = valence[v]!;
-    if (n === 0) throw new RigError('控制网格含有孤立顶点');
     for (let i = v * c; i < (v + 1) * c; i++) {
       out[i] = (faceSum[i]! / n + (2 * midSum[i]!) / n + (n - 3) * data[i]!) / n;
     }
   }
+  return out;
+}
+
+/** Quad f becomes quads 4f..4f+3. Child k starts at the parent's corner k. */
+function childQuads({ quads, nv, nf, faceEdges }: Step): Uint32Array {
   const next = new Uint32Array(nf * 16);
   for (let f = 0; f < nf; f++) {
     for (let k = 0; k < 4; k++) {
@@ -167,83 +182,199 @@ function subdivide(mesh: QuadMesh): QuadMesh {
       next.set([quads[f * 4 + k]!, following, nv + f, previous], (f * 4 + k) * 4);
     }
   }
-  return { channels: c, data: out, quads: next };
+  return next;
 }
 
-/** A mesh that follows the sliders. Base and weights never change after creation. */
-export class HeadMesh {
-  readonly count: number;
-  readonly base: Float64Array;
-  readonly quads: Uint32Array;
+/** A point on the surface: cage quad, then position along its first and last side (0 to 1). */
+export type Anchor = [quad: number, u: number, v: number];
+
+/** The same point on a mesh with four times the quads. */
+function childAnchor([quad, u, v]: Anchor): Anchor {
+  const k = v < 0.5 ? (u < 0.5 ? 0 : 1) : u < 0.5 ? 3 : 2;
+  const [a, b] = [[u, v], [v, 1 - u], [1 - u, 1 - v], [1 - v, u]][k] as [number, number];
+  return [quad * 4 + k, 2 * a, 2 * b];
+}
+
+function parentAnchor([quad, u, v]: Anchor): Anchor {
+  const [a, b] = [u / 2, v / 2];
+  const [pu, pv] = [[a, b], [1 - b, a], [1 - a, 1 - b], [b, 1 - a]][quad % 4] as [number, number];
+  return [quad >> 2, pu, pv];
+}
+
+/** Surface point from a triangle number and the weights of its second and third corner. */
+export function inTriangle(triangle: number, second: number, third: number): Anchor {
+  const clamp = (n: number): number => Math.min(1, Math.max(0, n));
+  // Corners are (0,0) (1,0) (1,1), or (0,0) (1,1) (0,1) for the second triangle of a quad.
+  const [u, v] = triangle % 2 === 0 ? [second + third, third] : [second, second + third];
+  return [triangle >> 1, clamp(u), clamp(v)];
+}
+
+export const cornerWeights = (u: number, v: number): [number, number, number, number] =>
+  [(1 - u) * (1 - v), u * (1 - v), u * v, (1 - u) * v];
+
+/** The cage after some subdivision steps. Vertices keep their number at every finer level. */
+export interface HeadMesh {
+  level: number;
+  count: number;
+  /** Rest positions in cage units. */
+  base: Float64Array;
+  quads: Uint32Array;
   /** Two triangles per quad. */
-  readonly triangles: Uint32Array;
+  triangles: Uint32Array;
+}
+
+/** How far each vertex follows a slider, by group such as brow_ridge_L. */
+export interface Weights {
+  groups: Record<string, Float64Array>;
   /** Vertices that at least one group moves. */
-  readonly moving: Uint32Array;
-  private readonly weights: Record<string, Float64Array> = {};
+  moving: Uint32Array;
+}
 
-  constructor(rig: HeadRig, levels: number) {
-    const names = Object.keys(rig.groups);
-    const channels = 3 + names.length;
-    const nv = rig.vertices.length / 3;
-    const data = new Float64Array(nv * channels);
-    for (let v = 0; v < nv; v++) for (let k = 0; k < 3; k++) data[v * channels + k] = rig.vertices[v * 3 + k]!;
-    names.forEach((name, g) => {
-      for (const [v, w] of rig.groups[name]!) data[v * channels + 3 + g] = w;
-    });
-    let mesh: QuadMesh = { channels, data, quads: new Uint32Array(rig.quads) };
-    for (let i = 0; i < levels; i++) mesh = subdivide(mesh);
+/** The fixed shape. Nothing here changes after creation, so edits cannot add up. */
+export class HeadModel {
+  private readonly meshes: HeadMesh[] = [];
+  private readonly steps: Step[] = [];
 
-    this.quads = mesh.quads;
-    this.count = mesh.data.length / channels;
-    this.base = new Float64Array(this.count * 3);
-    for (const name of names) this.weights[name] = new Float64Array(this.count);
-    const moving: number[] = [];
-    for (let v = 0; v < this.count; v++) {
-      for (let k = 0; k < 3; k++) this.base[v * 3 + k] = mesh.data[v * channels + k]!;
-      let moves = false;
-      names.forEach((name, g) => {
-        const w = mesh.data[v * channels + 3 + g]!;
-        this.weights[name]![v] = w;
-        if (w > 0) moves = true;
-      });
-      if (moves) moving.push(v);
-    }
-    this.moving = new Uint32Array(moving);
-    this.triangles = new Uint32Array((this.quads.length / 4) * 6);
-    for (let f = 0; f < this.quads.length / 4; f++) {
-      const [a, b, c, d] = [0, 1, 2, 3].map((k) => this.quads[f * 4 + k]!) as [number, number, number, number];
-      this.triangles.set([a, b, c, a, c, d], f * 6);
-    }
+  constructor(readonly rig: HeadRig) {
+    this.meshes.push(toMesh(0, new Float64Array(rig.vertices), new Uint32Array(rig.quads)));
   }
 
-  weight(group: string, vertex: number): number {
-    return this.weights[group]?.[vertex] ?? 0;
+  mesh(level: number): HeadMesh {
+    while (this.meshes.length <= level) {
+      const last = this.meshes.at(-1)!;
+      const step = this.step(last.level);
+      this.meshes.push(toMesh(last.level + 1, refine(step, last.base, 3), childQuads(step)));
+    }
+    return this.meshes[level]!;
   }
 
-  /**
-   * Position in millimetres: p = scale * base + sum(weight * slider * axis).
-   * It holds for the cage and for any subdivision of it, because Catmull-Clark
-   * averages weights and positions with the same factors.
-   */
-  deform(values: HeadValues, scale: number): Float64Array {
-    const out = this.base.map((x) => x * scale);
-    for (const control of HEAD_CONTROLS) {
-      for (const side of ['L', 'R'] as const) {
-        const mm = values[control.id]?.[side] ?? 0;
-        const weights = this.weights[`${control.region}_${side}`];
-        if (mm === 0 || !weights) continue;
-        // Z up, face -Y, and the doll's left is +X.
-        const axis = { out: 0, forward: 1, up: 2 }[control.direction];
-        const negative = control.direction === 'forward' || (control.direction === 'out' && side === 'R');
-        for (const v of this.moving) out[v * 3 + axis]! += weights[v]! * (negative ? -mm : mm);
+  private step(level: number): Step {
+    const mesh = this.meshes[level]!;
+    return (this.steps[level] ??= planStep(mesh.quads, mesh.count));
+  }
+
+  /** Carry one value per vertex to another level. */
+  carry(values: Float64Array, from: number, to: number): Float64Array {
+    let out = values;
+    for (let level = from; level < to; level++) {
+      this.mesh(level + 1);
+      out = refine(this.step(level), out, 1);
+    }
+    return to < from ? out.subarray(0, this.mesh(to).count) : out;
+  }
+
+  /** Vertex numbers of the mirror image, at the given level. */
+  mirror(level: number): Uint32Array {
+    let vertices = this.mirrorCage();
+    for (let l = 0; l < level; l++) {
+      this.mesh(l + 1);
+      const { quads, nv, nf, edgeEnds } = this.step(l);
+      const faces = mirrorFaces(quads, vertices);
+      const edges = new Map<number, number>();
+      for (let e = 0; e < edgeEnds.length / 2; e++) edges.set(edgeKey(edgeEnds[e * 2]!, edgeEnds[e * 2 + 1]!, nv), e);
+      const next = new Uint32Array(this.mesh(l + 1).count);
+      next.set(vertices);
+      faces.forEach((f, i) => { next[nv + i] = nv + f; });
+      for (let e = 0; e < edgeEnds.length / 2; e++) {
+        next[nv + nf + e] = nv + nf + edges.get(edgeKey(vertices[edgeEnds[e * 2]!]!, vertices[edgeEnds[e * 2 + 1]!]!, nv))!;
       }
+      vertices = next;
     }
-    return out;
+    return vertices;
   }
 
-  toTriMesh(values: HeadValues, scale: number): TriMesh {
-    return { positions: this.deform(values, scale), indices: this.triangles };
+  private mirrorCage(): Uint32Array {
+    const { base, count } = this.mesh(0);
+    const cell = 1e-4;
+    const at = (v: number, sign: number, dx = 0, dy = 0, dz = 0): string =>
+      `${Math.round((sign * base[v * 3]!) / cell) + dx + 0},${Math.round(base[v * 3 + 1]! / cell) + dy + 0},${Math.round(base[v * 3 + 2]! / cell) + dz + 0}`;
+    const cells = new Map<string, number>();
+    for (let v = 0; v < count; v++) cells.set(at(v, 1), v);
+    const near = [0, -1, 1];
+    return Uint32Array.from({ length: count }, (_, v) => {
+      for (const dx of near) for (const dy of near) for (const dz of near) {
+        const hit = cells.get(at(v, -1, dx, dy, dz));
+        if (hit !== undefined) return hit;
+      }
+      throw new RigError('头模左右不对称');
+    });
   }
+
+  mirrorAnchor([quad, u, v]: Anchor): Anchor {
+    const { quads } = this.mesh(0);
+    this.mirrored ??= { vertices: this.mirrorCage(), faces: null };
+    this.mirrored.faces ??= mirrorFaces(quads, this.mirrored.vertices);
+    const face = this.mirrored.faces[quad]!;
+    const corners = Array.from(quads.subarray(face * 4, face * 4 + 4));
+    const w = [0, 0, 0, 0];
+    cornerWeights(u, v).forEach((x, k) => { w[corners.indexOf(this.mirrored!.vertices[quads[quad * 4 + k]!]!)] = x; });
+    return [face, w[1]! + w[2]!, w[2]! + w[3]!];
+  }
+
+  private mirrored: { vertices: Uint32Array; faces: Uint32Array | null } | null = null;
+}
+
+function toMesh(level: number, base: Float64Array, quads: Uint32Array): HeadMesh {
+  const triangles = new Uint32Array((quads.length / 4) * 6);
+  for (let f = 0; f < quads.length / 4; f++) {
+    const [a, b, c, d] = [0, 1, 2, 3].map((k) => quads[f * 4 + k]!) as [number, number, number, number];
+    triangles.set([a, b, c, a, c, d], f * 6);
+  }
+  return { level, count: base.length / 3, base, quads, triangles };
+}
+
+function mirrorFaces(quads: Uint32Array, vertices: Uint32Array): Uint32Array {
+  const key = (corners: number[]): string => corners.sort((a, b) => a - b).join();
+  const ids = new Map<string, number>();
+  for (let f = 0; f < quads.length / 4; f++) ids.set(key(Array.from(quads.subarray(f * 4, f * 4 + 4))), f);
+  return Uint32Array.from({ length: quads.length / 4 }, (_, f) => {
+    const hit = ids.get(key(Array.from(quads.subarray(f * 4, f * 4 + 4), (v) => vertices[v]!)));
+    if (hit === undefined) throw new RigError('头模左右不对称');
+    return hit;
+  });
+}
+
+export function toLevel(anchor: Anchor, level: number): Anchor {
+  let out = anchor;
+  for (let i = 0; i < level; i++) out = childAnchor(out);
+  return out;
+}
+
+export function toCage(anchor: Anchor, level: number): Anchor {
+  let out = anchor;
+  for (let i = 0; i < level; i++) out = parentAnchor(out);
+  return out;
+}
+
+/** Where a surface point lies for the given vertex positions of a mesh. */
+export function pointAt(mesh: HeadMesh, positions: Float64Array, anchor: Anchor): [number, number, number] {
+  const [quad, u, v] = toLevel(anchor, mesh.level);
+  const out: [number, number, number] = [0, 0, 0];
+  cornerWeights(u, v).forEach((w, k) => {
+    const at = mesh.quads[quad * 4 + k]! * 3;
+    for (let j = 0; j < 3; j++) out[j]! += w * positions[at + j]!;
+  });
+  return out;
+}
+
+/**
+ * Position in millimetres: p = scale * base + sum(weight * slider * axis).
+ * It always starts from the rest shape.
+ */
+export function deform(mesh: HeadMesh, values: HeadValues, scale: number, weights: Weights): Float64Array {
+  const out = mesh.base.map((x) => x * scale);
+  for (const control of HEAD_CONTROLS) {
+    for (const side of ['L', 'R'] as const) {
+      const mm = values[control.id]?.[side] ?? 0;
+      const group = weights.groups[`${control.region}_${side}`];
+      if (mm === 0 || !group) continue;
+      // Z up, face -Y, and the doll's left is +X.
+      const axis = { out: 0, forward: 1, up: 2 }[control.direction];
+      const negative = control.direction === 'forward' || (control.direction === 'out' && side === 'R');
+      for (const v of weights.moving) out[v * 3 + axis]! += group[v]! * (negative ? -mm : mm);
+    }
+  }
+  return out;
 }
 
 /** Height of the cage in its own units, used to turn it into millimetres. */

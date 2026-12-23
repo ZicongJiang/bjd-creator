@@ -1,9 +1,13 @@
 import {
   AmbientLight, BufferAttribute, BufferGeometry, Color, DirectionalLight, DoubleSide, Group, LineBasicMaterial, LineSegments, Mesh,
-  MeshStandardMaterial, OrthographicCamera, Plane, Scene, SphereGeometry, Vector3, WebGLRenderer,
+  MeshStandardMaterial, OrthographicCamera, Plane, Raycaster, Scene, SphereGeometry, Vector2, Vector3, WebGLRenderer,
 } from 'three';
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
+import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
+import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { TriMesh } from '../core/stl';
+import { inTriangle, type Anchor } from '../head/rig';
 import type { PartMeshes } from '../production/run';
 import type { Project } from '../core/project';
 
@@ -15,6 +19,18 @@ const DIRECTIONS: Record<CameraName, [number, number, number]> = {
 const COLORS: Record<keyof PartMeshes, string> = {
   face: '#e6ddd4', cap: '#a9bfc9', eyeL: '#5f8f78', eyeR: '#5f8f78', neck: '#c3b59f',
 };
+
+type Vec = [number, number, number];
+
+/** A dot on the head that the user can drag. */
+export interface Handle {
+  id: string;
+  label: string;
+  color: string;
+  at: Vec;
+  /** Nearby skin vertex. Its normal tells whether the dot faces the camera. */
+  vertex: number;
+}
 
 /** Shows parts in millimetres. Display state never feeds back into geometry. */
 export class Viewer {
@@ -32,6 +48,10 @@ export class Viewer {
   private explode = 0;
   private model: Mesh | null = null;
   private head: { skin: Mesh; lines: LineSegments } | null = null;
+  private readonly strips: LineSegments2[] = [];
+  private readonly dots = new Map<string, { element: HTMLElement; handle: Handle }>();
+  /** Called while a dot is dragged over the skin, with a point on the shown mesh, and once at the end with null. */
+  onDrag: ((id: string, to: Anchor | null) => void) | null = null;
 
   constructor(private readonly host: HTMLElement) {
     host.append(this.renderer.domElement);
@@ -56,10 +76,12 @@ export class Viewer {
   }
 
   dispose(): void {
+    if (this.frame !== null) cancelAnimationFrame(this.frame);
     this.resize.disconnect();
     this.controls.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
+    for (const { element } of this.dots.values()) element.remove();
   }
 
   setCamera(name: CameraName): void {
@@ -135,17 +157,83 @@ export class Viewer {
     this.fit();
   }
 
-  updateHead(skin: Float64Array, cage: Float64Array, colors: Float32Array, showCage: boolean): void {
+  updateHead(skin: Float64Array, colors: Float32Array, showCage: boolean): void {
     if (!this.head) return;
     const { geometry } = this.head.skin;
     geometry.setAttribute('position', new BufferAttribute(new Float32Array(skin), 3));
     geometry.setAttribute('color', new BufferAttribute(colors, 3));
-    geometry.computeVertexNormals();
+    geometry.setAttribute('normal', new BufferAttribute(smoothNormals(skin, geometry.index!.array), 3));
     geometry.computeBoundingSphere();
-    this.head.lines.geometry.setAttribute('position', new BufferAttribute(new Float32Array(cage), 3));
-    this.head.lines.geometry.computeBoundingSphere();
+    this.head.lines.geometry.setAttribute('position', geometry.getAttribute('position'));
+    this.head.lines.geometry.boundingSphere = geometry.boundingSphere;
     this.head.lines.visible = showCage;
     this.render();
+  }
+
+  /** Draw control lines on the skin (null leaves a gap) and their handles. Call it after updateHead. */
+  setLines(lines: { color: string; points: (Vec | null)[] }[], handles: Handle[]): void {
+    lines.forEach(({ color, points }, i) => {
+      const segments = points.flatMap((p, k) => {
+        const next = points[k + 1];
+        return p && next ? [...p, ...next] : [];
+      });
+      // Keep the material, because a new one compiles its shader again.
+      const strip = (this.strips[i] ??= new LineSegments2(new LineSegmentsGeometry(), new LineMaterial({ linewidth: 3 })));
+      strip.material.color.set(color);
+      strip.geometry.dispose();
+      strip.geometry = new LineSegmentsGeometry();
+      if (segments.length > 0) strip.geometry.setPositions(segments);
+      strip.visible = segments.length > 0;
+      this.production.add(strip);
+    });
+    for (const unused of this.strips.slice(lines.length)) unused.visible = false;
+    const wanted = new Set(handles.map((h) => h.id));
+    for (const [id, dot] of this.dots) if (!wanted.has(id)) { dot.element.remove(); this.dots.delete(id); }
+    for (const handle of handles) {
+      const dot = this.dots.get(handle.id);
+      if (dot) dot.handle = handle;
+      else this.dots.set(handle.id, { element: this.createDot(handle), handle });
+    }
+    this.placeDots();
+    this.render();
+  }
+
+  private createDot({ id, label, color }: Handle): HTMLElement {
+    const element = document.createElement('div');
+    element.className = 'handle';
+    element.title = label;
+    element.dataset.handle = id;
+    element.style.color = color;
+    element.addEventListener('pointerdown', (e) => { e.preventDefault(); element.setPointerCapture(e.pointerId); });
+    element.addEventListener('pointermove', (e) => {
+      const to = element.hasPointerCapture(e.pointerId) && this.pick(e.clientX, e.clientY);
+      if (to) this.onDrag?.(id, to);
+    });
+    element.addEventListener('lostpointercapture', () => this.onDrag?.(id, null));
+    this.host.append(element);
+    return element;
+  }
+
+  private pick(clientX: number, clientY: number): Anchor | null {
+    if (!this.head) return null;
+    const box = this.renderer.domElement.getBoundingClientRect();
+    const ray = new Raycaster();
+    ray.setFromCamera(new Vector2(((clientX - box.left) / box.width) * 2 - 1, 1 - ((clientY - box.top) / box.height) * 2), this.camera);
+    const hit = ray.intersectObject(this.head.skin)[0];
+    return hit?.barycoord ? inTriangle(hit.faceIndex!, hit.barycoord.y, hit.barycoord.z) : null;
+  }
+
+  private placeDots(): void {
+    const normals = this.head?.skin.geometry.getAttribute('normal');
+    if (!normals || this.dots.size === 0) return;
+    const view = this.camera.getWorldDirection(new Vector3());
+    const { clientWidth: w, clientHeight: h } = this.host;
+    for (const { element, handle } of this.dots.values()) {
+      const normal = new Vector3().fromBufferAttribute(normals, handle.vertex).transformDirection(this.production.matrixWorld);
+      const at = this.production.localToWorld(new Vector3(...handle.at)).project(this.camera);
+      element.hidden = normal.dot(view) > -0.1;
+      element.style.transform = `translate(${((at.x + 1) / 2) * w}px, ${((1 - at.y) / 2) * h}px)`;
+    }
   }
 
   /** Move parts along their real assembly directions. */
@@ -177,9 +265,15 @@ export class Viewer {
     this.render();
   }
 
+  /** Draw once before the next frame, however many changes ask for it. */
   render = (): void => {
-    this.renderer.render(this.scene, this.camera);
+    this.frame ??= requestAnimationFrame(() => {
+      this.frame = null;
+      this.renderer.render(this.scene, this.camera);
+      this.placeDots();
+    });
   };
+  private frame: number | null = null;
 
   private readonly fit = (): void => {
     const { clientWidth: w, clientHeight: h } = this.host;
@@ -202,4 +296,25 @@ function toGeometry(data: TriMesh): BufferGeometry {
   geometry.setIndex(new BufferAttribute(data.indices, 1));
   geometry.computeVertexNormals();
   return geometry;
+}
+
+/** Area-weighted vertex normals. Does what computeVertexNormals does, several times faster. */
+function smoothNormals(p: Float64Array, triangles: ArrayLike<number>): Float32Array {
+  const out = new Float32Array(p.length);
+  for (let i = 0; i < triangles.length; i += 3) {
+    const a = triangles[i]! * 3;
+    const b = triangles[i + 1]! * 3;
+    const c = triangles[i + 2]! * 3;
+    const ux = p[b]! - p[a]!, uy = p[b + 1]! - p[a + 1]!, uz = p[b + 2]! - p[a + 2]!;
+    const vx = p[c]! - p[a]!, vy = p[c + 1]! - p[a + 1]!, vz = p[c + 2]! - p[a + 2]!;
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    out[a]! += nx; out[a + 1]! += ny; out[a + 2]! += nz;
+    out[b]! += nx; out[b + 1]! += ny; out[b + 2]! += nz;
+    out[c]! += nx; out[c + 1]! += ny; out[c + 2]! += nz;
+  }
+  for (let i = 0; i < out.length; i += 3) {
+    const l = Math.hypot(out[i]!, out[i + 1]!, out[i + 2]!) || 1;
+    out[i]! /= l; out[i + 1]! /= l; out[i + 2]! /= l;
+  }
+  return out;
 }

@@ -1,0 +1,13 @@
+{
+  "id": "qinglan",
+  "nameZh": "青岚",
+  "defaultHeightMm": 80,
+  "guard": 0.04,
+  "regions": {
+    "brow_ridge": {
+      "center": [0.17, 0.605],
+      "h": { "ends": [[-0.15, 0.0], [0.17, -0.035]], "straight": false },
+      "v": { "ends": [[0.0, -0.066], [0.0, 0.12]], "straight": true }
+    }
+  }
+}

@@ -20,7 +20,12 @@ button.primary { background: #1f5c55; border-color: #1f5c55; color: #fff; }
 .grow { flex: 1; }
 .tag { padding: 1px 8px; border-radius: 4px; background: #fff0d9; color: #7a4a00; }
 .stage { position: relative; min-width: 0; min-height: 0; display: grid; grid-template-rows: 1fr auto; }
-.canvas { min-height: 0; min-width: 0; overflow: hidden; }
+.handle { position: absolute; top: -9px; left: -9px; width: 18px; height: 18px; border: 3px solid #fff; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 1px #0006; cursor: grab; touch-action: none; }
+.handle[hidden] { display: none; }
+.handle:active { cursor: grabbing; }
+.handle[data-handle$="center"] { background: #fff; border-color: currentColor; }
+.legend { display: flex; justify-content: space-between; padding: 0 8px; border-radius: 4px; color: #fff; text-shadow: 0 0 3px #000; }
+.canvas { position: relative; min-height: 0; min-width: 0; overflow: hidden; }
 .canvas canvas { display: block; }
 .clash { position: absolute; top: 12px; left: 12px; padding: 6px 12px; border-radius: 6px; background: #b3261e; color: #fff; }
 .stage footer { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; padding: 8px 14px; border-top: 1px solid #e0dbd2; background: #fff; }

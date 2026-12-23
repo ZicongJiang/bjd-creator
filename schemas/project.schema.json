@@ -5,6 +5,29 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["schemaVersion", "assetId", "assetVersion", "eyeMode", "mouthMode", "profileId", "unit", "controls", "symmetry", "fit", "view"],
+  "definitions": {
+    "point": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+    "line": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ends", "straight"],
+      "properties": {
+        "ends": { "type": "array", "items": { "$ref": "#/definitions/point" }, "minItems": 2, "maxItems": 2 },
+        "straight": { "type": "boolean" }
+      }
+    },
+    "regionLines": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["center", "h", "v", "range"],
+      "properties": {
+        "center": { "description": "Cage quad, then position along its first and last side.", "type": "array", "items": { "type": "number", "minimum": 0 }, "minItems": 3, "maxItems": 3 },
+        "h": { "$ref": "#/definitions/line" },
+        "v": { "$ref": "#/definitions/line" },
+        "range": { "type": "number", "minimum": 0.5, "maximum": 1.5 }
+      }
+    }
+  },
   "properties": {
     "schemaVersion": { "const": 1 },
     "assetId": { "enum": ["T02-CUBE", "T03-SHELL", "LOCAL-HEAD", "R01", "A01", "A02"] },
@@ -40,7 +63,13 @@
       "required": ["id", "heightMm"],
       "properties": {
         "id": { "type": "string", "maxLength": 64 },
-        "heightMm": { "type": "number", "minimum": 10, "maximum": 400 }
+        "heightMm": { "type": "number", "minimum": 10, "maximum": 400 },
+        "regions": {
+          "description": "Control lines and reach by region and side, such as brow_ridge_L. Missing in files saved before 2026-12-23.",
+          "type": "object",
+          "maxProperties": 64,
+          "additionalProperties": { "$ref": "#/definitions/regionLines" }
+        }
       }
     },
     "view": {

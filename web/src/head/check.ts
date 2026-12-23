@@ -1,5 +1,6 @@
 import type { ManifoldToplevel, Vec3 } from 'manifold-3d';
-import { HeadMesh, rigHeight, type HeadRig, type HeadValues } from './rig';
+import { RegionField, type RegionSet } from './field';
+import { deform, HeadModel, rigHeight, type HeadMesh, type HeadRig, type HeadValues } from './rig';
 
 export interface HeadCheck {
   ok: boolean;
@@ -28,7 +29,7 @@ function faceNormals(mesh: HeadMesh, p: Float64Array): Float64Array {
   return out;
 }
 
-function measure(m: ManifoldToplevel, mesh: HeadMesh, positions: Float64Array, faces: Float64Array) {
+function measure(m: ManifoldToplevel, mesh: HeadMesh, moving: Uint32Array, positions: Float64Array, faces: Float64Array) {
   const solid = new m.Manifold(new m.Mesh({
     numProp: 3, vertProperties: new Float32Array(positions), triVerts: mesh.triangles,
   }));
@@ -41,7 +42,7 @@ function measure(m: ManifoldToplevel, mesh: HeadMesh, positions: Float64Array, f
   const under: Vec3[] = [];
   const over: Vec3[] = [];
   let wall = Infinity;
-  for (const v of mesh.moving) {
+  for (const v of moving) {
     const p = [0, 1, 2].map((k) => positions[v * 3 + k]!) as Vec3;
     const n = [0, 1, 2].map((k) => normals[v * 3 + k]!) as Vec3;
     const length = Math.hypot(...n) || 1;
@@ -60,11 +61,13 @@ function measure(m: ManifoldToplevel, mesh: HeadMesh, positions: Float64Array, f
 }
 
 /** Look for surfaces that pass through each other or fold over near the edited skin. */
-export function checkHead(m: ManifoldToplevel, rig: HeadRig, values: HeadValues, heightMm: number): HeadCheck {
-  const mesh = new HeadMesh(rig, 1);
+export function checkHead(m: ManifoldToplevel, rig: HeadRig, regions: RegionSet, values: HeadValues, heightMm: number): HeadCheck {
+  const model = new HeadModel(rig);
+  const mesh = model.mesh(1);
+  const weights = new RegionField(model).weights(regions, 1);
   const scale = heightMm / rigHeight(rig);
-  const before = mesh.deform({}, scale);
-  const after = mesh.deform(values, scale);
+  const before = deform(mesh, {}, scale, weights);
+  const after = deform(mesh, values, scale, weights);
   const facesBefore = faceNormals(mesh, before);
   const facesAfter = faceNormals(mesh, after);
   let folded = 0;
@@ -73,14 +76,14 @@ export function checkHead(m: ManifoldToplevel, rig: HeadRig, values: HeadValues,
       + facesBefore[t + 2]! * facesAfter[t + 2]!;
     if (dot <= 0) folded++;
   }
-  const base = measure(m, mesh, before, facesBefore);
-  const now = measure(m, mesh, after, facesAfter);
+  const base = measure(m, mesh, weights.moving, before, facesBefore);
+  const now = measure(m, mesh, weights.moving, after, facesAfter);
   return {
     ok: now.crossings === 0 && folded === 0,
     crossings: now.crossings,
     folded,
     wallMm: now.wall,
     baseWallMm: base.wall,
-    samples: mesh.moving.length,
+    samples: weights.moving.length,
   };
 }

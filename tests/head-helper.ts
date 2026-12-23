@@ -1,8 +1,8 @@
 import type { HeadRig } from '../web/src/head/rig';
 
 /**
- * A synthetic closed quad block, 1 unit tall, with a brow-like band of weights
- * on its front (-Y). Its simple shape makes faults easy to provoke.
+ * A synthetic closed quad block, 1 unit tall, with a brow region on its front (-Y)
+ * and a locked back wall. Its simple shape makes faults easy to provoke.
  */
 export function blockRig(n = 6): HeadRig {
   const ids = new Map<string, number>();
@@ -28,16 +28,19 @@ export function blockRig(n = 6): HeadRig {
       quads.push(at(a, b, n), at(a + 1, b, n), at(a + 1, b + 1, n), at(a, b + 1, n));
     }
   }
-  const L: [number, number][] = [];
-  const R: [number, number][] = [];
-  for (let i = 1; i < n; i++) {
-    const v = at(i, 0, n / 2);
-    const x = i / n - 0.5;
-    if (x >= 0) L.push([v, x === 0 ? 0.5 : 1]);
-    if (x <= 0) R.push([v, x === 0 ? 0.5 : 1]);
-  }
+  const locked = Array.from({ length: vertices.length / 3 }, (_, v) => v).filter((v) => vertices[v * 3 + 1]! === 0.5);
+  // Front quad right of the middle, halfway up.
+  const corner = at(n / 2 + 1, 0, n / 2);
+  const front = quads.findIndex((v, i) => i % 4 === 0 && v === corner && quads[i + 1] === at(n / 2 + 2, 0, n / 2)) / 4;
   return {
-    format: 'bjd-head-rig', version: 1, id: 'block', nameZh: '测试方块头', defaultHeightMm: 80,
-    vertices, quads, groups: { brow_ridge_L: L, brow_ridge_R: R },
+    format: 'bjd-head-rig', version: 2, id: 'block', nameZh: '测试方块头', defaultHeightMm: 80,
+    vertices, quads, locked, guard: 0.05,
+    regions: {
+      brow_ridge: {
+        center: [front, 0.25, 0.5],
+        h: { ends: [[-0.18, 0], [0.18, -0.03]], straight: false },
+        v: { ends: [[0, -0.15], [0, 0.18]], straight: true },
+      },
+    },
   };
 }

@@ -15,7 +15,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     const m = await Module({ locateFile: () => wasmUrl });
     m.setup();
     if (request.mode === 'head') {
-      post({ type: 'head', result: checkHead(m, request.rig, request.values, request.heightMm) });
+      post({ type: 'head', result: checkHead(m, request.rig, request.regions, request.values, request.heightMm) });
     } else if (request.mode === 'preview') {
       post({ type: 'preview', result: runPreview(m, request.project) });
     } else {

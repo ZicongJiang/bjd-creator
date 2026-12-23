@@ -39,7 +39,7 @@ blender -b --factory-startup --disable-autoexec --python-exit-code 1 \
 
 ## 头模控制区域
 
-`blender/head_regions.py` 给控制网格建立顶点组，并导出网页用的头模包（`.rig.json`）。用法见文件开头。在 Blender 里改过权重后，重新运行 `export` 即可。
+`tools/build_rig.py` 从控制网格 OBJ 和 `tools/qinglan.regions.json` 生成网页用的头模包（`.rig.json`），只需要 Python，不需要 Blender。用法见文件开头。默认控制线写在 `regions.json` 里。
 
 生成双击就能打开的单文件页面：
 

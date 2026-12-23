@@ -15,6 +15,7 @@ export function useProjectHistory(initial: Project) {
   const edit = useCallback((key: string, change: (project: Project) => Project) => {
     setState((s) => {
       const present = change(s.present);
+      if (present === s.present) return s;
       if (s.openKey === key) return { ...s, present };
       return { past: [...s.past, s.present].slice(-100), present, future: [], openKey: key };
     });

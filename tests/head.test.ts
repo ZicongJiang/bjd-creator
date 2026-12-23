@@ -2,8 +2,10 @@ import { readFileSync } from 'node:fs';
 import Module, { type ManifoldToplevel } from 'manifold-3d';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { createProject, parseProject, productionKey, serializeProject } from '../web/src/core/project';
-import { checkHead } from '../web/src/head/check';
-import { HEAD_CONTROLS, HeadMesh, parseRig, RigError, writeObj, zeroValues, type HeadRig, type HeadValues } from '../web/src/head/rig';
+import { checkHead, type HeadCheck } from '../web/src/head/check';
+import { defaultRegions, RegionField, regionsError, type RegionSet } from '../web/src/head/field';
+import { linePoint, moveEnd, setStraight, weightField, type RegionLines } from '../web/src/head/lines';
+import { deform, HEAD_CONTROLS, HeadModel, parseRig, pointAt, RigError, toCage, toLevel, writeObj, zeroValues, type HeadRig, type HeadValues } from '../web/src/head/rig';
 import { blockRig } from './head-helper';
 
 let m: ManifoldToplevel;
@@ -14,66 +16,180 @@ beforeAll(async () => {
 
 const set = (id: string, L: number, R = L): HeadValues => ({ ...zeroValues(), [id]: { L, R } });
 
+const checkDefault = (rig: HeadRig, values: HeadValues): HeadCheck => checkHead(m, rig, defaultRegions(new HeadModel(rig)), values, 80);
+
+const both = (regions: RegionSet, change: (lines: RegionLines) => RegionLines): RegionSet =>
+  Object.fromEntries(Object.entries(regions).map(([k, lines]) => [k, change(lines)]));
+
 /** Checks that hold for any rig, synthetic or real. */
 function behaves(load: () => HeadRig): void {
-  it('returns the original shape at zero', () => {
-    const mesh = new HeadMesh(load(), 1);
-    expect(mesh.deform(zeroValues(), 80)).toEqual(mesh.base.map((x) => x * 80));
+  let model: HeadModel;
+  let field: RegionField;
+  let regions: RegionSet;
+  beforeAll(() => {
+    model = new HeadModel(load());
+    field = new RegionField(model);
+    regions = defaultRegions(model);
+  });
+  const weightAt = (set: RegionSet, side: 'L' | 'R', at: [number, number, number]): number => {
+    const mesh = model.mesh(2);
+    const group = Float64Array.from(field.weights(set, 2).groups[`brow_ridge_${side}`]!);
+    const spread = new Float64Array(mesh.count * 3);
+    group.forEach((w, v) => { spread[v * 3] = w; });
+    return pointAt(mesh, spread, at)[0];
+  };
+
+  it('returns the original shape at zero, and leaves the cage as it was', () => {
+    const mesh = model.mesh(1);
+    const before = mesh.base.slice();
+    deform(mesh, set('browUp', 2), 80, field.weights(regions, 1));
+    expect(deform(mesh, zeroValues(), 80, field.weights(regions, 1))).toEqual(before.map((x) => x * 80));
+    expect(Array.from(model.mesh(0).quads)).toEqual(model.rig.quads);
+    expect(Array.from(model.mesh(0).base)).toEqual(model.rig.vertices);
   });
 
   it('moves each vertex by weight times distance, along one axis only', () => {
-    const mesh = new HeadMesh(load(), 1);
-    const rest = mesh.deform({}, 80);
+    const mesh = model.mesh(1);
+    const weights = field.weights(regions, 1);
+    const rest = deform(mesh, {}, 80, weights);
     for (const [id, axis, sign] of [['browUp', 2, 1], ['browOut', 0, 1], ['browForward', 1, -1]] as const) {
-      const moved = mesh.deform(set(id, 2, 0), 80);
+      const moved = deform(mesh, set(id, 2, 0), 80, weights);
+      let worst = 0;
       for (let v = 0; v < mesh.count; v++) {
         for (let k = 0; k < 3; k++) {
-          const expected = k === axis ? sign * 2 * mesh.weight('brow_ridge_L', v) : 0;
-          expect(Math.abs(moved[v * 3 + k]! - rest[v * 3 + k]! - expected)).toBeLessThan(1e-9);
+          const expected = k === axis ? sign * 2 * weights.groups.brow_ridge_L![v]! : 0;
+          worst = Math.max(worst, Math.abs(moved[v * 3 + k]! - rest[v * 3 + k]! - expected));
         }
+      }
+      expect(worst).toBeLessThan(1e-9);
+    }
+  });
+
+  it('has weight 1 at the crossing and 0 at all four ends', () => {
+    for (const side of ['L', 'R'] as const) {
+      const lines = regions[`brow_ridge_${side}`]!;
+      expect(weightAt(regions, side, lines.center)).toBeGreaterThan(0.999);
+      for (const which of ['h', 'v'] as const) {
+        const trace = field.trace(lines, side, which, 8);
+        // An end lies between vertices, so this reads a mean over one small quad.
+        for (const end of [trace[0], trace.at(-1)]) if (end) expect(weightAt(regions, side, end)).toBeLessThan(0.03);
       }
     }
   });
 
-  it('gives the same fine mesh whether the cage moves before or after subdivision', () => {
-    const rig = load();
-    const values: HeadValues = { browUp: { L: 1.2, R: -0.4 }, browOut: { L: 0.7, R: 0.3 }, browForward: { L: 2, R: 1 } };
-    const height = 80;
-    const direct = new HeadMesh(rig, 2).deform(values, height);
-    const movedCage = new HeadMesh(rig, 0).deform(values, height);
-    const later = new HeadMesh({ ...rig, vertices: Array.from(movedCage) }, 2).deform({}, 1);
-    let worst = 0;
-    direct.forEach((x, i) => { worst = Math.max(worst, Math.abs(x - later[i]!)); });
-    expect(worst).toBeLessThan(1e-9);
+  it('keeps the crossing at full weight and grows the area with the range', () => {
+    let last = 0;
+    for (const range of [0.5, 0.8, 1, 1.25, 1.5]) {
+      const scaled = both(regions, (lines) => ({ ...lines, range }));
+      expect(weightAt(scaled, 'L', scaled.brow_ridge_L!.center)).toBeGreaterThan(0.999);
+      const { moving, groups } = field.weights(scaled, 2);
+      expect(moving.length).toBeGreaterThan(last);
+      last = moving.length;
+      for (const v of moving) expect(groups.brow_ridge_L![v]! + groups.brow_ridge_R![v]!).toBeLessThanOrEqual(1 + 1e-9);
+    }
   });
 
-  it('stays mirrored when both sides get the same value', () => {
-    const mesh = new HeadMesh(load(), 1);
-    const values: HeadValues = { browUp: { L: 1, R: 1 }, browOut: { L: 1.5, R: 1.5 }, browForward: { L: -1, R: -1 } };
-    const p = mesh.deform(values, 80);
-    const key = (x: number, y: number, z: number): string => [x, y, z].map((c) => Math.round(c * 1000) + 0).join();
-    const seen = new Set<string>();
-    for (let i = 0; i < p.length; i += 3) seen.add(key(p[i]!, p[i + 1]!, p[i + 2]!));
-    let missing = 0;
-    for (const v of mesh.moving) if (!seen.has(key(-p[v * 3]!, p[v * 3 + 1]!, p[v * 3 + 2]!))) missing++;
-    // Rounding can split a coordinate that sits on a boundary.
-    expect(missing).toBeLessThan(mesh.moving.length * 0.02);
+  it('never moves locked vertices, wherever the lines go', () => {
+    const wide = both(regions, (lines) => ({ ...lines, range: 1.5 }));
+    const { groups } = field.weights(wide, 0);
+    expect(model.rig.locked.length).toBeGreaterThan(0);
+    for (const v of model.rig.locked) expect(groups.brow_ridge_L![v]! + groups.brow_ridge_R![v]!).toBe(0);
+  });
+
+  it('gives a vertex the same weight on every level up to the fine one', () => {
+    const fine = field.weights(regions, 2).groups.brow_ridge_L!;
+    for (const level of [0, 1]) {
+      const coarse = field.weights(regions, level).groups.brow_ridge_L!;
+      expect(coarse).toEqual(fine.slice(0, coarse.length));
+    }
+    expect(field.weights(regions, 3).groups.brow_ridge_L!.reduce((a, b) => Math.max(a, b))).toBeGreaterThan(0.99);
+  });
+
+  it('mirrors exactly when both sides use the same lines and values', () => {
+    const mesh = model.mesh(2);
+    const mirror = model.mirror(2);
+    const p = deform(mesh, { browUp: { L: 1, R: 1 }, browOut: { L: 1.5, R: 1.5 }, browForward: { L: -1, R: -1 } }, 80, field.weights(regions, 2));
+    let worst = 0;
+    mirror.forEach((w, v) => {
+      worst = Math.max(worst, Math.abs(p[v * 3]! + p[w * 3]!), Math.abs(p[v * 3 + 1]! - p[w * 3 + 1]!), Math.abs(p[v * 3 + 2]! - p[w * 3 + 2]!));
+    });
+    expect(worst).toBeLessThan(0.001);
+  });
+
+  it('reads back the offset of a line end from its place on the surface', () => {
+    const lines = { ...regions.brow_ridge_R!, range: 0.8 };
+    const end = field.trace(lines, 'R', 'h', 4)[0]!;
+    const [x, y] = field.offset(lines, 'R', end)!;
+    expect(Math.hypot(x - lines.h.ends[0][0], y - lines.h.ends[0][1])).toBeLessThan(0.002);
+  });
+
+  it('accepts its own regions and rejects damaged ones', () => {
+    expect(regionsError(regions, model)).toBeNull();
+    expect(regionsError({ brow_ridge_L: regions.brow_ridge_L! }, model)).not.toBeNull();
+    expect(regionsError(both(regions, (l) => ({ ...l, center: [1e6, 0, 0] })), model)).not.toBeNull();
+    expect(regionsError(both(regions, (l) => ({ ...l, v: l.h })), model)).not.toBeNull();
   });
 }
+
+describe('control lines', () => {
+  const lines: RegionLines = {
+    center: [0, 0.5, 0.5], range: 1,
+    h: { ends: [[-0.15, 0], [0.17, -0.05]], straight: false },
+    v: { ends: [[0, -0.07], [0, 0.12]], straight: true },
+  };
+
+  it('fall from 1 to 0 along each line, straight or curved', () => {
+    const weight = weightField(lines, 1);
+    for (const which of ['h', 'v'] as const) {
+      for (const sign of [-1, 1]) {
+        let last = 1;
+        for (let s = 0; s <= 1.0001; s += 0.05) {
+          const w = weight(...linePoint(lines[which], sign * s));
+          expect(w).toBeLessThanOrEqual(last + 1e-9);
+          expect(last - w).toBeLessThan(0.15);
+          last = w;
+        }
+        expect(last).toBeLessThan(1e-6);
+      }
+    }
+    expect(weight(0.4, 0.4)).toBe(0);
+  });
+
+  it('pass through both ends of a curve', () => {
+    lines.h.ends.forEach((end, i) => linePoint(lines.h, i * 2 - 1).forEach((x, k) => expect(x).toBeCloseTo(end[k]!, 12)));
+  });
+
+  it('turn as a whole when straight, keep the other end when curved, and refuse to cross', () => {
+    const turned = moveEnd(lines, 'v', 1, [0.03, 0.1]);
+    expect(turned.v.ends[0][0]).toBeLessThan(0);
+    expect(Math.hypot(...turned.v.ends[0])).toBeCloseTo(0.07, 9);
+    expect(moveEnd(lines, 'h', 1, [0.15, 0.03]).h.ends[0]).toEqual([-0.15, 0]);
+    expect(moveEnd(lines, 'v', 1, [0.2, 0])).toBe(lines);
+    const { ends } = setStraight(lines, 'h', true).h;
+    expect(ends[0][0] * ends[1][1] - ends[0][1] * ends[1][0]).toBeCloseTo(0, 12);
+  });
+
+  it('keep the same surface point on every level', () => {
+    for (const at of [[3, 0.2, 0.3], [3, 0.8, 0.1], [3, 0.7, 0.9], [3, 0.1, 0.6]] as [number, number, number][]) {
+      toCage(toLevel(at, 3), 3).forEach((x, k) => expect(x).toBeCloseTo(at[k]!, 12));
+    }
+  });
+});
 
 describe('head rig, synthetic block', () => {
   behaves(() => blockRig());
 
   it('blocks a brow pushed through the back wall', () => {
-    expect(checkHead(m, blockRig(), set('browForward', 2), 80).ok).toBe(true);
-    const through = checkHead(m, blockRig(), set('browForward', -200), 80);
+    expect(checkDefault(blockRig(), set('browForward', 2)).ok).toBe(true);
+    const through = checkDefault(blockRig(), set('browForward', -200));
     expect(through.ok).toBe(false);
     expect(through.crossings).toBeGreaterThan(0);
   });
 
   it('writes quads and triangles as OBJ', () => {
-    const mesh = new HeadMesh(blockRig(), 0);
-    const text = writeObj('x', mesh.deform({}, 80), mesh.quads, 4);
+    const model = new HeadModel(blockRig());
+    const mesh = model.mesh(0);
+    const text = writeObj('x', deform(mesh, {}, 80, new RegionField(model).weights({}, 0)), mesh.quads, 4);
     expect(text.match(/^v /gm)).toHaveLength(mesh.count);
     expect(text.match(/^f \d+ \d+ \d+ \d+$/gm)).toHaveLength(mesh.quads.length / 4);
   });
@@ -81,18 +197,21 @@ describe('head rig, synthetic block', () => {
   it.each([
     ['text that is not JSON', 'v 0 0 0'],
     ['null', 'null'],
-    ['a missing group', JSON.stringify({ ...blockRig(), groups: {} })],
+    ['missing control lines', JSON.stringify({ ...blockRig(), regions: {} })],
     ['an index out of range', JSON.stringify({ ...blockRig(), quads: [0, 1, 2, 99999] })],
-    ['a weight above 1', JSON.stringify({ ...blockRig(), groups: { brow_ridge_L: [[0, 2]], brow_ridge_R: [[0, 1]] } })],
+    ['the older package format', JSON.stringify({ ...blockRig(), version: 1 })],
   ])('rejects %s', (_name, text) => {
     expect(() => parseRig(text)).toThrow(RigError);
   });
 
   it('saves and restores a head project, and ties the check to the real height', () => {
-    const project = { ...createProject('LOCAL-HEAD'), rig: { id: 'block', heightMm: 80 } };
+    const regions = defaultRegions(new HeadModel(blockRig()));
+    const project = { ...createProject('LOCAL-HEAD'), rig: { id: 'block', heightMm: 80, regions } };
     project.controls.browUp_L = 0.4;
     expect(parseProject(serializeProject(project))).toEqual(project);
-    expect(productionKey({ ...project, rig: { id: 'block', heightMm: 70 } })).not.toBe(productionKey(project));
+    expect(productionKey({ ...project, rig: { ...project.rig, heightMm: 70 } })).not.toBe(productionKey(project));
+    const wider = both(regions, (l) => ({ ...l, range: 1.2 }));
+    expect(productionKey({ ...project, rig: { ...project.rig, regions: wider } })).not.toBe(productionKey(project));
     expect(() => parseProject(serializeProject(createProject('LOCAL-HEAD')))).toThrow('头模信息');
   });
 });
@@ -103,12 +222,12 @@ describe('head rig, published model', () => {
 
   it('keeps every slider safe on its own over its full range', () => {
     for (const { id } of HEAD_CONTROLS) {
-      for (const mm of [-2, 2]) expect(checkHead(m, load(), set(id, mm), 80)).toMatchObject({ ok: true });
+      for (const mm of [-2, 2]) expect(checkDefault(load(), set(id, mm))).toMatchObject({ ok: true });
     }
   });
 
   it('stops the one extreme combination that folds the skin', () => {
     const low = { L: -2, R: -2 };
-    expect(checkHead(m, load(), { browUp: low, browOut: low, browForward: low }, 80).ok).toBe(false);
+    expect(checkDefault(load(), { browUp: low, browOut: low, browForward: low }).ok).toBe(false);
   });
 });

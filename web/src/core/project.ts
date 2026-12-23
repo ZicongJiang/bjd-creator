@@ -1,4 +1,5 @@
 import Ajv from 'ajv';
+import type { RegionSet } from '../head/field';
 import schema from '../../../schemas/project.schema.json';
 import assetsJson from '../../../schemas/assets.json';
 
@@ -46,7 +47,7 @@ export interface Project {
   symmetry: boolean;
   fit: Fit;
   /** Set only for LOCAL-HEAD. */
-  rig?: { id: string; heightMm: number };
+  rig?: { id: string; heightMm: number; regions?: RegionSet };
   view: {
     camera: 'front' | 'side' | 'back' | 'three-quarter';
     projection: 'ortho' | 'perspective';
