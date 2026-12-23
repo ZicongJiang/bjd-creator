@@ -1,6 +1,7 @@
 name: 发布到 GitHub Pages
-# Runs only when someone starts it by hand. Publishing needs the owner's approval.
+# Every push to main publishes the site once the tests pass.
 on:
+  push: { branches: [main] }
   workflow_dispatch:
 permissions: { contents: read, pages: write, id-token: write }
 concurrency: { group: pages, cancel-in-progress: true }

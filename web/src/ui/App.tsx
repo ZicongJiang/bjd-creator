@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { assetUrl, PUBLISHED_HEADS } from '../core/asset-url';
 import { ASSETS, createProject, parseProject, type AssetId, type Project } from '../core/project';
 import { parseRig, type HeadRig } from '../head/rig';
 import { HeadBench } from './HeadBench';
@@ -33,15 +34,20 @@ export function App() {
     }
   };
 
-  const openRig = async (file: File | undefined): Promise<void> => {
-    if (!file) return;
+  const openRig = async (read: () => Promise<string>): Promise<void> => {
     try {
-      setRig(parseRig(await file.text()));
+      setRig(parseRig(await read()));
       setError(null);
     } catch (cause) {
       setError(`打开失败：${cause instanceof Error ? cause.message : String(cause)}`);
     }
   };
+
+  const openPublished = (path: string): Promise<void> => openRig(async () => {
+    const response = await fetch(assetUrl(path));
+    if (!response.ok) throw new Error(`下载头模失败（${response.status}）`);
+    return response.text();
+  });
 
   const importer = (
     <input
@@ -71,27 +77,36 @@ export function App() {
       {alert}{importer}
       <h1>BJD Creator</h1>
       <p>在浏览器里编辑、检查和导出。文件只在本机处理，不会上传。</p>
-      <h2>几何测试件</h2>
-      <p className="muted">用来验证形变、分件和碰撞检查，不是头模。</p>
-      <div className="cards">
-        {entries.filter(([, a]) => a.kind === 'fixture').map(([id, asset]) => (
-          <button key={id} className="card" data-testid={`open-${id}`} onClick={() => open(createProject(id))}>
-            {asset.nameZh}
-          </button>
-        ))}
-      </div>
       <h2>头模</h2>
       <input
         ref={rigInput} type="file" accept=".json" hidden data-testid="open-rig"
-        onChange={(e) => { void openRig(e.target.files?.[0]); e.target.value = ''; }}
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) void openRig(() => file.text());
+          e.target.value = '';
+        }}
       />
       <div className="cards">
+        {PUBLISHED_HEADS.map((head) => (
+          <button key={head.path} className="card" onClick={() => void openPublished(head.path)}>
+            {head.nameZh}<small>{head.noteZh}</small>
+          </button>
+        ))}
         <button className="card" onClick={() => rigInput.current?.click()}>
           打开本地头模包<small>选择 .rig.json 文件，只在本机读取</small>
         </button>
         {entries.filter(([, a]) => a.kind === 'head').map(([id, asset]) => (
           <button key={id} className="card" disabled>
             {asset.nameZh}<small>{asset.reasonZh}</small>
+          </button>
+        ))}
+      </div>
+      <h2>几何测试件</h2>
+      <p className="muted">用来验证形变、分件和碰撞检查，不是头模。</p>
+      <div className="cards">
+        {entries.filter(([, a]) => a.kind === 'fixture').map(([id, asset]) => (
+          <button key={id} className="card" data-testid={`open-${id}`} onClick={() => open(createProject(id))}>
+            {asset.nameZh}
           </button>
         ))}
       </div>

@@ -31,3 +31,11 @@ test('a local head package opens, follows the brow slider and exports the change
   await expect(page.getByTestId('mm-browForward_L')).toHaveText('+1.00');
   expect([...hosts]).toEqual(['localhost:4319']);
 });
+
+test('the published head opens from the start page', async ({ page }) => {
+  await page.goto('./');
+  await page.getByRole('button', { name: /青岚/ }).click();
+  await expect(page.getByTestId('head-check')).toContainText('未发现', { timeout: 15_000 });
+  await page.getByLabel('上下').fill('1');
+  await expect(page.getByTestId('mm-browUp_L')).toHaveText('+1.00');
+});

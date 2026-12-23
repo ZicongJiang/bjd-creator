@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import Module, { type ManifoldToplevel } from 'manifold-3d';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { createProject, parseProject, productionKey, serializeProject } from '../web/src/core/project';
@@ -97,10 +97,8 @@ describe('head rig, synthetic block', () => {
   });
 });
 
-/** Runs only where the private model exists. */
-const PRIVATE_RIG = 'assets/qinglan_head.rig.json';
-describe.skipIf(!existsSync(PRIVATE_RIG))('head rig, local model', () => {
-  const load = (): HeadRig => parseRig(readFileSync(PRIVATE_RIG, 'utf8'));
+describe('head rig, published model', () => {
+  const load = (): HeadRig => parseRig(readFileSync('web/public/assets/heads/qinglan.rig.json', 'utf8'));
   behaves(load);
 
   it('keeps every slider safe on its own over its full range', () => {

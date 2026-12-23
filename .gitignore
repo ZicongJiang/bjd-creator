@@ -8,7 +8,7 @@ dist-standalone/
 test-results/
 playwright-report/
 # Private source material and local work
-# Head models stay local until their licence is confirmed
+# Source files of head models. Published rigs live in web/public/assets/heads
 /assets/
 raw/
 private/

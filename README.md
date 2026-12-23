@@ -1,6 +1,6 @@
 # BJD Creator
 
-在浏览器里调整 BJD 头模、检查装配并导出 STL。目前有两个几何测试件，以及本地头模的眉骨控制。头模文件只留在本机，不在仓库里。
+在浏览器里调整 BJD 头模、检查装配并导出 STL。目前有两个几何测试件，以及青岚头模的眉骨控制。
 
 ## 运行
 
@@ -47,7 +47,7 @@ blender -b --factory-startup --disable-autoexec --python-exit-code 1 \
 HEAD_RIG=assets/头模.rig.json npm run build:standalone
 ```
 
-结果在 `dist-standalone/index.html`。页面里含有头模数据，不要公开。
+结果在 `dist-standalone/index.html`。页面里含有头模数据，公开前先确认授权。
 
 ## 目录
 
@@ -59,7 +59,7 @@ HEAD_RIG=assets/头模.rig.json npm run build:standalone
 | `tests/` | 单元测试、浏览器测试和样例工程 |
 | `docs/` | 决策记录和素材审核 |
 
-进度见 `TODO.md`。
+推送到 `main` 会自动测试并部署到 GitHub Pages。进度见 `TODO.md`。
 
 # Reference Website
 

@@ -2,7 +2,7 @@ import type { HeadRig } from '../web/src/head/rig';
 
 /**
  * A synthetic closed quad block, 1 unit tall, with a brow-like band of weights
- * on its front (-Y). It stands in for real head models, which are not published.
+ * on its front (-Y). Its simple shape makes faults easy to provoke.
  */
 export function blockRig(n = 6): HeadRig {
   const ids = new Map<string, number>();
