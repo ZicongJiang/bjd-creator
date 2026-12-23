@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "assetId": "T02-CUBE",
+  "assetVersion": "1.0.0",
+  "eyeMode": "open",
+  "mouthMode": "none",
+  "profileId": null,
+  "unit": "mm",
+  "controls": {
+    "width": 0.5,
+    "frontDepth": 0
+  },
+  "symmetry": true,
+  "fit": {
+    "eyeDiameter": null,
+    "neckProfile": null,
+    "neckBallDiameter": null,
+    "keyWidth": null,
+    "wallMin": null,
+    "gapPerSide": null
+  },
+  "view": {
+    "camera": "three-quarter",
+    "projection": "ortho"
+  }
+}

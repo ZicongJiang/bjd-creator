@@ -1,0 +1,8 @@
+{
+  "T02-CUBE": {
+    "version": "1.0.0",
+    "blender": "5.2.6 LTS",
+    "templateSha256": "a57bcaf9b97700c3cef60a233960275f690f8fe2107fa3fcdb70a227b9896ca6",
+    "glbSha256": "4d015f19f9c519cf3759db05f6f9f3a599b7f0e8606836895d36b01ebd0abccc"
+  }
+}

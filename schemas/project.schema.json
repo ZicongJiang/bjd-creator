@@ -1,0 +1,46 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "bjd-creator/project.schema.json",
+  "title": "BJD Creator project",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "assetId", "assetVersion", "eyeMode", "mouthMode", "profileId", "unit", "controls", "symmetry", "fit", "view"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "assetId": { "enum": ["T02-CUBE", "T03-SHELL", "R01", "A01", "A02"] },
+    "assetVersion": { "type": "string", "maxLength": 32 },
+    "eyeMode": { "const": "open" },
+    "mouthMode": { "enum": ["sculpted", "none"] },
+    "profileId": { "type": ["string", "null"], "maxLength": 64 },
+    "unit": { "const": "mm" },
+    "controls": {
+      "type": "object",
+      "maxProperties": 64,
+      "additionalProperties": { "type": "number", "minimum": -1, "maximum": 1 }
+    },
+    "symmetry": { "type": "boolean" },
+    "fit": {
+      "description": "Measured parts and clearances in millimetres. null means not measured and blocks production.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["eyeDiameter", "neckProfile", "neckBallDiameter", "keyWidth", "wallMin", "gapPerSide"],
+      "properties": {
+        "eyeDiameter": { "type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 60 },
+        "neckProfile": { "type": ["string", "null"], "maxLength": 64 },
+        "neckBallDiameter": { "type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 80 },
+        "keyWidth": { "type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 20 },
+        "wallMin": { "type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 20 },
+        "gapPerSide": { "type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 2 }
+      }
+    },
+    "view": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["camera", "projection"],
+      "properties": {
+        "camera": { "enum": ["front", "side", "back", "three-quarter"] },
+        "projection": { "enum": ["ortho", "perspective"] }
+      }
+    }
+  }
+}

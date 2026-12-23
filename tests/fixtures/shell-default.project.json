@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "assetId": "T03-SHELL",
+  "assetVersion": "1.0.0",
+  "eyeMode": "open",
+  "mouthMode": "none",
+  "profileId": "TEST-PROFILE",
+  "unit": "mm",
+  "controls": {
+    "headWidth": 0,
+    "eyeSpacing": 0
+  },
+  "symmetry": true,
+  "fit": {
+    "eyeDiameter": 14,
+    "neckProfile": "TEST-BALL",
+    "neckBallDiameter": 20,
+    "keyWidth": 6,
+    "wallMin": 1.5,
+    "gapPerSide": 0.15
+  },
+  "view": {
+    "camera": "three-quarter",
+    "projection": "ortho"
+  }
+}

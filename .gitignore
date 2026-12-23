@@ -1,0 +1,13 @@
+.DS_Store
+*.MP4
+*.mp4
+*.pdf
+node_modules/
+dist/
+test-results/
+playwright-report/
+# Private source material and local work
+raw/
+private/
+/output/
+/*.project.json
