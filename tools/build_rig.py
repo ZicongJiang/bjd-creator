@@ -1,7 +1,8 @@
-"""Turn a quad control cage (OBJ, Y up, face +Z) into the web head package.
+"""Turn the quad control cages of face and cap (OBJ, Y up, face +Z) into the web head package.
 
-  python3 tools/build_rig.py assets/cage.obj tools/qinglan.regions.json web/public/assets/heads/qinglan.rig.json
+  python3 tools/build_rig.py assets/face.obj assets/cap.obj tools/qinglan.regions.json web/public/assets/heads/qinglan.rig.json
 
+Both cages share one coordinate system and touch along identical, opposite quads.
 The region file is in the cage's own units and describes the doll's left side:
 center is seen from the front (x to the left side, z up); the ends of the two
 control lines are surface distances from that center (outward, up).
@@ -67,6 +68,52 @@ def locked_vertices(points, quads):
     return sorted(wall)
 
 
+def mating_quads(face_points, face_quads, cap_points, cap_quads):
+    """Quads where cap and face touch, as (face quads, cap quads). They must match exactly."""
+    key = lambda p: tuple(round(c * 1e5) for c in p)
+    ids = {key(p): i for i, p in enumerate(face_points)}
+    twin = [ids.get(key(p)) for p in cap_points]
+    by_corners = {frozenset(q): i for i, q in enumerate(face_quads)}
+    face, cap = [], []
+    for index, quad in enumerate(cap_quads):
+        corners = [twin[i] for i in quad]
+        if None in corners:
+            continue
+        match = by_corners.get(frozenset(corners))
+        if match is None:
+            raise ValueError("cap and face share points but not the same quads")
+        start = face_quads[match].index(corners[0])
+        if face_quads[match][start - 1] != corners[1]:
+            raise ValueError("a mating quad faces the wrong way")
+        face.append(match)
+        cap.append(index)
+    if len({i for i in twin if i is not None}) != len({i for q in face for i in face_quads[q]}):
+        raise ValueError("cap and face also touch outside the mating quads")
+    return face, cap
+
+
+def opening_direction(points, quads, mate):
+    """Direction in the middle plane that lifts the cap off without catching on the face."""
+    normals = []
+    for index in mate:
+        a, b, c, d = (points[i] for i in quads[index])
+        u = [c[k] - a[k] for k in range(3)]
+        v = [d[k] - b[k] for k in range(3)]
+        n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+        length = math.hypot(*n)
+        normals.append([x / length for x in n])
+    best = None
+    for degree in range(0, 360):
+        way = (0.0, math.cos(math.radians(degree)), math.sin(math.radians(degree)))
+        worst = max(sum(x * y for x, y in zip(n, way)) for n in normals)
+        if best is None or worst < best[0]:
+            best = (worst, degree, way)
+    print(f"cap opens {best[1]} degrees above straight back, worst contact {best[0]:.3f} (below 0 is free)")
+    if best[0] > 0:
+        raise ValueError("the cap catches on the face in every direction")
+    return [round(x, 6) for x in best[2]]
+
+
 def front_anchor(points, quads, x, z):
     """Frontmost [quad, u, v] at a front-view position."""
     best = None
@@ -97,9 +144,16 @@ def front_anchor(points, quads, x, z):
     return best[1]
 
 
+def flat(points):
+    return [round(c, 6) + 0.0 for p in points for c in p]
+
+
 def main():
-    cage, config_path, out = sys.argv[1:]
-    points, quads = read_obj(cage)
+    face_path, cap_path, config_path, out = sys.argv[1:]
+    points, quads = read_obj(face_path)
+    cap_points, cap_quads = read_obj(cap_path)
+    mate, cap_mate = mating_quads(points, quads, cap_points, cap_quads)
+    locked = set(locked_vertices(points, quads)) | {i for q in mate for i in quads[q]}
     with open(config_path, encoding="utf-8") as fh:
         config = json.load(fh)
     for region in config["regions"].values():
@@ -110,9 +164,12 @@ def main():
     rig = {
         "format": "bjd-head-rig", "version": 2, "id": config["id"], "nameZh": config["nameZh"],
         "axes": "Z up, face -Y", "defaultHeightMm": config["defaultHeightMm"],
-        "vertices": [round(c, 6) + 0.0 for p in points for c in p],
-        "quads": [i for q in quads for i in q],
-        "locked": locked_vertices(points, quads), "guard": config["guard"], "regions": config["regions"],
+        "vertices": flat(points), "quads": [i for q in quads for i in q], "mate": mate,
+        "cap": {
+            "vertices": flat(cap_points), "quads": [i for q in cap_quads for i in q], "mate": cap_mate,
+            "open": opening_direction(cap_points, cap_quads, cap_mate),
+        },
+        "locked": sorted(locked), "guard": config["guard"], "regions": config["regions"],
     }
     with open(out, "w", encoding="utf-8") as fh:
         json.dump(rig, fh, ensure_ascii=False, separators=(",", ":"))

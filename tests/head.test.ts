@@ -5,7 +5,7 @@ import { createProject, parseProject, productionKey, serializeProject } from '..
 import { checkHead, type HeadCheck } from '../web/src/head/check';
 import { defaultRegions, RegionField, regionsError, type RegionSet } from '../web/src/head/field';
 import { linePoint, moveEnd, setStraight, weightField, type ControlLines } from '../web/src/head/lines';
-import { deform, HEAD_CONTROLS, HeadModel, parseRig, pointAt, RigError, toCage, toLevel, writeObj, zeroValues, type HeadRig, type HeadValues } from '../web/src/head/rig';
+import { deform, HEAD_CONTROLS, HeadModel, headScale, NO_STRETCH, parseRig, pointAt, RigError, scaled, toCage, toLevel, writeObj, zeroValues, type HeadRig, type HeadValues, type Scale } from '../web/src/head/rig';
 import { blockRig } from './head-helper';
 
 let m: ManifoldToplevel;
@@ -16,7 +16,10 @@ beforeAll(async () => {
 
 const set = (id: string, L: number, R = L): HeadValues => ({ ...zeroValues(), [id]: { L, R } });
 
-const checkDefault = (rig: HeadRig, values: HeadValues): HeadCheck => checkHead(m, rig, defaultRegions(new HeadModel(rig)), values, 80);
+const checkDefault = (rig: HeadRig, values: HeadValues): HeadCheck => checkHead(m, rig, defaultRegions(new HeadModel(rig)), values, 80, NO_STRETCH);
+
+/** 80 mm per cage unit in every direction. */
+const MM80: Scale = [80, 80, 80];
 
 const both = (regions: RegionSet, change: (lines: ControlLines) => ControlLines): RegionSet =>
   Object.fromEntries(Object.entries(regions).map(([k, lines]) => [k, change(lines)]));
@@ -42,8 +45,8 @@ function behaves(load: () => HeadRig): void {
   it('returns the original shape at zero, and leaves the cage as it was', () => {
     const mesh = model.mesh(1);
     const before = mesh.base.slice();
-    deform(mesh, set('browUp', 2), 80, field.weights(regions, 1));
-    expect(deform(mesh, zeroValues(), 80, field.weights(regions, 1))).toEqual(before.map((x) => x * 80));
+    deform(mesh, set('browUp', 2), MM80, field.weights(regions, 1));
+    expect(deform(mesh, zeroValues(), MM80, field.weights(regions, 1))).toEqual(before.map((x) => x * 80));
     expect(Array.from(model.mesh(0).quads)).toEqual(model.rig.quads);
     expect(Array.from(model.mesh(0).base)).toEqual(model.rig.vertices);
   });
@@ -51,9 +54,9 @@ function behaves(load: () => HeadRig): void {
   it('moves each vertex by weight times distance, along one axis only', () => {
     const mesh = model.mesh(1);
     const weights = field.weights(regions, 1);
-    const rest = deform(mesh, {}, 80, weights);
+    const rest = deform(mesh, {}, MM80, weights);
     for (const [id, axis, sign] of [['browUp', 2, 1], ['browOut', 0, 1], ['browForward', 1, -1]] as const) {
-      const moved = deform(mesh, set(id, 2, 0), 80, weights);
+      const moved = deform(mesh, set(id, 2, 0), MM80, weights);
       let worst = 0;
       for (let v = 0; v < mesh.count; v++) {
         for (let k = 0; k < 3; k++) {
@@ -112,7 +115,7 @@ function behaves(load: () => HeadRig): void {
   it('mirrors exactly when both sides use the same lines and values', () => {
     const mesh = model.mesh(2);
     const mirror = model.mirror(2);
-    const p = deform(mesh, { browUp: { L: 1, R: 1 }, browOut: { L: 1.5, R: 1.5 }, browForward: { L: -1, R: -1 } }, 80, field.weights(regions, 2));
+    const p = deform(mesh, { browUp: { L: 1, R: 1 }, browOut: { L: 1.5, R: 1.5 }, browForward: { L: -1, R: -1 } }, MM80, field.weights(regions, 2));
     let worst = 0;
     mirror.forEach((w, v) => {
       worst = Math.max(worst, Math.abs(p[v * 3]! + p[w * 3]!), Math.abs(p[v * 3 + 1]! - p[w * 3 + 1]!), Math.abs(p[v * 3 + 2]! - p[w * 3 + 2]!));
@@ -197,7 +200,7 @@ describe('head rig, synthetic block', () => {
   it('writes quads and triangles as OBJ', () => {
     const model = new HeadModel(blockRig());
     const mesh = model.mesh(0);
-    const text = writeObj('x', deform(mesh, {}, 80, new RegionField(model).weights({}, 0)), mesh.quads, 4);
+    const text = writeObj([{ name: 'x', positions: deform(mesh, {}, MM80, new RegionField(model).weights({}, 0)), faces: mesh.quads }], 4);
     expect(text.match(/^v /gm)).toHaveLength(mesh.count);
     expect(text.match(/^f \d+ \d+ \d+ \d+$/gm)).toHaveLength(mesh.quads.length / 4);
   });
@@ -207,6 +210,7 @@ describe('head rig, synthetic block', () => {
     ['null', 'null'],
     ['missing control lines', JSON.stringify({ ...blockRig(), regions: {} })],
     ['an index out of range', JSON.stringify({ ...blockRig(), quads: [0, 1, 2, 99999] })],
+    ['a mating quad out of range', JSON.stringify({ ...blockRig(), mate: [99999] })],
     ['the older package format', JSON.stringify({ ...blockRig(), version: 1 })],
   ])('rejects %s', (_name, text) => {
     expect(() => parseRig(text)).toThrow(RigError);
@@ -237,5 +241,49 @@ describe('head rig, published model', () => {
   it('stops the one extreme combination that folds the skin', () => {
     const low = { L: -2, R: -2 };
     expect(checkDefault(load(), { browUp: low, browOut: low, browForward: low }).ok).toBe(false);
+  });
+
+  describe('with its cap', () => {
+    const extreme: HeadValues = { browUp: { L: 2, R: 2 }, browOut: { L: 2, R: 2 }, browForward: { L: 2, R: 2 } };
+    const stretched = headScale(load(), 80, { width: 0.9, depth: 1.15, length: 1.1 });
+
+    it('keeps the two mating surfaces identical at every level, edited and stretched', () => {
+      const model = new HeadModel(load());
+      const field = new RegionField(model);
+      const wide = both(defaultRegions(model), (l) => ({ ...l, v: { ends: [[0, -0.3], [0, 0.3]], straight: true, half: 0.9 } }));
+      for (const level of [0, 1, 2]) {
+        const [face, cap] = [model.mesh(level), model.cap!.mesh(level)];
+        const faceMm = deform(face, extreme, stretched, field.weights(wide, level));
+        const capMm = scaled(cap, stretched);
+        const corners = (mesh: typeof face, p: Float64Array): Set<string> => {
+          const out = new Set<string>();
+          mesh.quads.forEach((v, i) => { if (mesh.mate[i >> 2]) out.add([0, 1, 2].map((k) => Math.round(p[v * 3 + k]! * 1e4) + 0).join()); });
+          return out;
+        };
+        const a = corners(face, faceMm);
+        const b = corners(cap, capMm);
+        expect(b.size).toBe(a.size);
+        // Rounding may split a few coordinates that sit on a boundary.
+        expect([...b].filter((key) => !a.has(key)).length).toBeLessThan(a.size * 0.01);
+      }
+    });
+
+    it('closes without overlap and comes off along the opening direction', () => {
+      const model = new HeadModel(load());
+      const field = new RegionField(model);
+      const solid = (positions: Float64Array, triangles: Uint32Array) => {
+        const out = new m.Manifold(new m.Mesh({ numProp: 3, vertProperties: new Float32Array(positions), triVerts: triangles }));
+        expect(out.status()).toBe('NoError');
+        return out;
+      };
+      const [face, cap] = [model.mesh(1), model.cap!.mesh(1)];
+      const shell = solid(deform(face, extreme, stretched, field.weights(defaultRegions(model), 1)), face.triangles);
+      const lid = solid(scaled(cap, stretched), cap.triangles);
+      const { open } = load().cap!;
+      for (const mm of [0, 0.5, 2, 5, 15, 40]) {
+        const moved = lid.translate(open.map((x) => x * mm) as [number, number, number]);
+        expect(shell.intersect(moved).volume()).toBeLessThan(0.05);
+      }
+    });
   });
 });

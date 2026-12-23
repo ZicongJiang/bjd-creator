@@ -5,8 +5,8 @@ import type { HeadCheck } from '../head/check';
 import { defaultRegions, RegionField, regionsError, type RegionSet } from '../head/field';
 import { MAX_HALF, MIN_HALF, moveEnd, setStraight, type ControlLines } from '../head/lines';
 import {
-  CATEGORIES, deform, HEAD_CONTROLS, HeadModel, isOpenRegion, parseRig, pointAt, RANGE_MM, rigHeight, toCage, toLevel, writeObj,
-  type Anchor, type HeadMesh, type HeadRig, type HeadValues, type Side, type Weights,
+  CATEGORIES, deform, HEAD_CONTROLS, HeadModel, headScale, isOpenRegion, MAX_STRETCH, MIN_STRETCH, NO_STRETCH, parseRig,
+  pointAt, RANGE_MM, scaled, toCage, toLevel, WHOLE, writeObj, type Anchor, type HeadMesh, type HeadRig, type HeadValues, type Side, type Stretch, type Weights,
 } from '../head/rig';
 import { startJob } from '../production/client';
 import { download } from './download';
@@ -19,11 +19,12 @@ const SIDES: [Side, string][] = [['L', '左'], ['R', '右']];
 const PRECISIONS: [number, string][] = [[1, '低'], [2, '标准'], [3, '高']];
 const EXPORT_LEVEL = 2;
 const LINES = [['h', '横线', '#0b3d91', '横向'], ['v', '竖线', '#8a1c7c', '纵向']] as const;
+const STRETCH: [keyof Stretch, string, string][] = [['length', '长度', '上下'], ['width', '宽度', '左右'], ['depth', '深度', '前后']];
 const SKIN = [0.66, 0.6, 0.54] as const;
 
 function headProject(model: HeadModel): Project {
   const { id, defaultHeightMm: heightMm } = model.rig;
-  return { ...createProject('LOCAL-HEAD'), rig: { id, heightMm, regions: defaultRegions(model) }, view: { camera: 'three-quarter', projection: 'ortho' } };
+  return { ...createProject('LOCAL-HEAD'), rig: { id, heightMm, regions: defaultRegions(model), stretch: NO_STRETCH }, view: { camera: 'three-quarter', projection: 'ortho' } };
 }
 
 function valuesOf(project: Project): HeadValues {
@@ -38,19 +39,25 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
   const { project, edit, commit, undo, redo, canUndo, canRedo } = useProjectHistory(initial);
   const { heightMm } = project.rig!;
   const regions = project.rig!.regions!;
+  const stretch = project.rig!.stretch!;
   const values = useMemo(() => valuesOf(project), [project]);
 
   const [precision, setPrecision] = useState(EXPORT_LEVEL);
   const cage = model.mesh(0);
   const skin = model.mesh(precision);
+  const cap = model.cap?.mesh(precision) ?? null;
   const weights = useMemo(() => field.weights(regions, precision), [field, regions, precision]);
-  const unitHeight = useMemo(() => rigHeight(rig), [rig]);
+  const scale = useMemo(() => headScale(rig, heightMm, stretch), [rig, heightMm, stretch]);
+  const box = useMemo(() => unitBox(model), [model]);
+  const [explode, setExplode] = useState(0);
+  const explodeRef = useRef(explode);
+  explodeRef.current = explode;
 
   const host = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const viewer = useRef<Viewer | null>(null);
-  const [category, setCategory] = useState(CATEGORIES[0]!);
-  const [region, setRegion] = useState(CATEGORIES[0]!.regions[0]);
+  const [category, setCategory] = useState(CATEGORIES[1]!);
+  const [region, setRegion] = useState(CATEGORIES[1]!.regions[0]);
   const [showCage, setShowCage] = useState(false);
   const [showLines, setShowLines] = useState(true);
   const [showOriginal, setShowOriginal] = useState(false);
@@ -69,24 +76,27 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
   }, [initial]);
 
   useEffect(() => {
-    viewer.current?.initHead(skin.triangles, cageLines(cage, skin));
-  }, [skin, cage]);
+    viewer.current?.initHead(skin, cap, cageLines(cage, skin), model.cap && cap && cageLines(model.cap.mesh(0), cap));
+    viewer.current?.explodeHead(explodeRef.current, rig.cap?.open ?? [0, 1, 0]);
+  }, [skin, cage, cap, model, rig]);
+  useEffect(() => viewer.current?.explodeHead(explode, rig.cap?.open ?? [0, 1, 0]), [explode, rig]);
 
   useEffect(() => {
     setHeightText(String(heightMm));
     viewer.current?.setHeadHeight(heightMm);
   }, [heightMm]);
 
-  const colors = useMemo(() => skinColors(skin, showLines ? weights : null), [skin, weights, showLines]);
-  const positions = useMemo(
-    () => deform(skin, showOriginal ? {} : values, heightMm / unitHeight, weights),
-    [skin, values, heightMm, unitHeight, weights, showOriginal],
-  );
-  useEffect(() => {
-    viewer.current?.updateHead(positions, colors, showCage);
-  }, [positions, colors, showCage]);
-
   const activeRegion = region && isOpenRegion(region.id) ? region : null;
+  const colors = useMemo(() => skinColors(skin, showLines && activeRegion ? weights : null), [skin, weights, showLines, activeRegion]);
+  const positions = useMemo(
+    () => deform(skin, showOriginal ? {} : values, scale, weights),
+    [skin, values, scale, weights, showOriginal],
+  );
+  const capPositions = useMemo(() => cap && scaled(cap, scale), [cap, scale]);
+  useEffect(() => {
+    viewer.current?.updateHead(positions, capPositions, colors, showCage, box.length * scale[2]);
+  }, [positions, capPositions, colors, showCage, box, scale]);
+
   /** Lines as surface points. They only change with the lines, not with the sliders. */
   const traces = useMemo(() => (activeRegion && showLines ? SIDES : []).flatMap(([side, sideName]) => {
     const lines = regions[`${activeRegion!.id}_${side}`]!;
@@ -114,13 +124,13 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
   useEffect(() => {
     let stop: (() => void) | null = null;
     const timer = setTimeout(() => {
-      stop = startJob({ mode: 'head', rig, ...latest.current, heightMm }, (reply) => {
+      stop = startJob({ mode: 'head', rig, ...latest.current, heightMm, stretch }, (reply) => {
         if (reply.type === 'head') setCheck({ key, result: reply.result });
         else if (reply.type === 'error') setMessage(`检查失败：${reply.message}`);
       });
     }, 250);
     return () => { clearTimeout(timer); stop?.(); };
-  }, [key, rig, heightMm]);
+  }, [key, rig, heightMm, stretch]);
 
   /** The side adjusted last. Turning symmetry on copies it to the other side. */
   const lastSide = useRef<Side>('L');
@@ -170,9 +180,11 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
     commit();
   };
   const reset = (): void => {
-    edit('reset', (p) => ({ ...p, controls: Object.fromEntries(Object.keys(p.controls).map((k) => [k, 0])), rig: { ...p.rig!, regions: initial.rig!.regions! } }));
+    edit('reset', (p) => ({ ...p, controls: Object.fromEntries(Object.keys(p.controls).map((k) => [k, 0])), rig: { ...p.rig!, regions: initial.rig!.regions!, stretch: NO_STRETCH } }));
     commit();
   };
+  const setStretch = (axis: keyof Stretch, value: number): void =>
+    edit(`stretch-${axis}`, (p) => ({ ...p, rig: { ...p.rig!, stretch: { ...p.rig!.stretch!, [axis]: value } } }));
   const applyHeight = (): void => {
     const value = Number(heightText.replace(',', '.'));
     if (!(value >= 10 && value <= 400)) { setHeightText(String(heightMm)); return; }
@@ -194,7 +206,7 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
       const saved = old ? undefined : loaded.rig.regions;
       const problem = saved && regionsError(saved, model);
       if (problem) throw new Error(problem);
-      edit('import', () => ({ ...loaded, rig: { ...loaded.rig!, regions: saved ?? initial.rig!.regions! } }));
+      edit('import', () => ({ ...loaded, rig: { ...loaded.rig!, regions: saved ?? initial.rig!.regions!, stretch: loaded.rig!.stretch ?? NO_STRETCH } }));
       commit();
       setMessage(saved ? null : '这个工程来自旧版本。滑块数值已恢复，控制线用默认值，外形会有变化。');
     } catch (cause) {
@@ -202,15 +214,25 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
     }
   };
 
-  const scale = heightMm / unitHeight;
-  const exportFine = (type: 'obj' | 'stl'): void => {
-    const fine = model.mesh(EXPORT_LEVEL);
-    const mesh = { positions: deform(fine, values, scale, field.weights(regions, EXPORT_LEVEL)), indices: fine.triangles };
-    if (type === 'stl') download(`${rig.id}_fine.stl`, writeBinaryStl(mesh, rig.id), 'model/stl');
-    else download(`${rig.id}_fine.obj`, writeObj(`${rig.id}_fine`, mesh.positions, mesh.indices, 3), 'text/plain');
+  const fineParts = (): { name: string; positions: Float64Array; faces: Uint32Array }[] => {
+    const face = model.mesh(EXPORT_LEVEL);
+    const back = model.cap?.mesh(EXPORT_LEVEL);
+    return [
+      { name: `${rig.id}_face`, positions: deform(face, values, scale, field.weights(regions, EXPORT_LEVEL)), faces: face.triangles },
+      ...(back ? [{ name: `${rig.id}_cap`, positions: scaled(back, scale), faces: back.triangles }] : []),
+    ];
   };
-  const exportCage = (): void =>
-    download(`${rig.id}_cage.obj`, writeObj(`${rig.id}_cage`, deform(cage, values, scale, field.weights(regions, 0)), cage.quads, 4), 'text/plain');
+  const exportStl = (index: number): void => {
+    const { name, positions: p, faces } = fineParts()[index]!;
+    download(`${name}.stl`, writeBinaryStl({ positions: p, indices: faces }, name), 'model/stl');
+  };
+  const exportCage = (): void => {
+    const back = model.cap?.mesh(0);
+    download(`${rig.id}_cage.obj`, writeObj([
+      { name: `${rig.id}_face_cage`, positions: deform(cage, values, scale, field.weights(regions, 0)), faces: cage.quads },
+      ...(back ? [{ name: `${rig.id}_cap_cage`, positions: scaled(back, scale), faces: back.quads }] : []),
+    ], 4), 'text/plain');
+  };
 
   const sides = project.symmetry ? ([['L', '']] as [Side, string][]) : SIDES;
   const open = activeRegion;
@@ -241,7 +263,7 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
           {CATEGORIES.map((item) => (
             <button key={item.nameZh} aria-pressed={item === category}
               onClick={() => { setCategory(item); setRegion(item.regions.find((r) => isOpenRegion(r.id))); }}>
-              {item.nameZh}{!item.regions.some((r) => isOpenRegion(r.id)) && <small>未开放</small>}
+              {item.nameZh}{!item.regions.some((r) => isOpenRegion(r.id)) && item.nameZh !== WHOLE && <small>未开放</small>}
             </button>
           ))}
         </nav>
@@ -255,7 +277,22 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
               ))}
             </div>
           )}
-          {!open && <p className="muted">这一类还不能调整。</p>}
+          {category.nameZh === WHOLE && (
+            <>
+              {STRETCH.map(([axis, name, hint]) => (
+                <div className="control" key={axis}>
+                  <label htmlFor={`stretch-${axis}`}>{name}（{hint}）</label>
+                  <input id={`stretch-${axis}`} type="range" min={MIN_STRETCH} max={MAX_STRETCH} step={0.005} value={stretch[axis]}
+                    title={`${Math.round(stretch[axis] * 1000) / 10}%`}
+                    onChange={(e) => setStretch(axis, +e.target.value)} onPointerUp={commit} onKeyUp={commit} onBlur={commit}
+                    onDoubleClick={() => { setStretch(axis, 1); commit(); }} />
+                  <output data-testid={`size-${axis}`}>{(box[axis] * scale[{ width: 0, depth: 1, length: 2 }[axis]]!).toFixed(1)} mm</output>
+                </div>
+              ))}
+              <p className="muted">{cap ? '面壳和后盖一起缩放' : '整个头一起缩放'}，范围 80%–120%。眼眶、颈口和壁厚也会随之改变，装眼珠和连接身体前请重新核对。双击滑块复位。</p>
+            </>
+          )}
+          {!open && category.nameZh !== WHOLE && <p className="muted">这一类还不能调整。</p>}
           {open && HEAD_CONTROLS.filter((c) => c.region === open.id).map((control) => sides.map(([side, name]) => {
             const id = `${control.id}_${side}`;
             const mm = values[control.id]![side];
@@ -332,11 +369,12 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
 
           <h2>导出</h2>
           <div className="row">
-            <button className="primary" disabled={!current?.ok} onClick={() => exportFine('obj')}>精细 OBJ</button>
-            <button disabled={!current?.ok} onClick={() => exportFine('stl')}>精细 STL</button>
+            <button className="primary" disabled={!current?.ok} onClick={() => download(`${rig.id}_fine.obj`, writeObj(fineParts(), 3), 'text/plain')}>精细 OBJ</button>
+            <button disabled={!current?.ok} onClick={() => exportStl(0)}>面壳 STL</button>
+            {cap && <button disabled={!current?.ok} onClick={() => exportStl(1)}>后盖 STL</button>}
             <button onClick={exportCage}>控制网格 OBJ</button>
           </div>
-          <p className="muted">精细模型由控制网格细分得到，固定用“标准”精度。细分会把接缝等硬边变圆，暂时只适合看外形，不能用于试装。</p>
+          <p className="muted">精细模型由控制网格细分得到，固定用“标准”精度。细分会把接缝以外的硬边变圆。面壳和后盖的配合面完全贴合，没有留打印间隙，暂时不能用于试装。</p>
           <p><a href="#models">其他模型和测试件</a></p>
         </details>
       </aside>
@@ -347,12 +385,29 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
         ))}
         <label title="打开时，以刚调过的一侧为准"><input type="checkbox" checked={project.symmetry} onChange={(e) => setSymmetry(e.target.checked)} /> 对称</label>
         <label><input type="checkbox" checked={showCage} onChange={(e) => setShowCage(e.target.checked)} /> 线框</label>
+        {cap && (
+          <label>爆炸 <input type="range" min={0} max={60} step={1} value={explode} aria-label="爆炸距离"
+            onChange={(e) => setExplode(+e.target.value)} /></label>
+        )}
         <label>预览精度 <select value={precision} onChange={(e) => setPrecision(+e.target.value)}>
           {PRECISIONS.map(([level, name]) => <option key={level} value={level}>{name}</option>)}
         </select></label>
       </footer>
     </div>
   );
+}
+
+/** Size of the assembled head in cage units, measured on the exported shape. */
+function unitBox(model: HeadModel): Stretch {
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
+  for (const part of [model, model.cap]) {
+    part?.mesh(EXPORT_LEVEL).base.forEach((x, i) => {
+      min[i % 3] = Math.min(min[i % 3]!, x);
+      max[i % 3] = Math.max(max[i % 3]!, x);
+    });
+  }
+  return { width: max[0]! - min[0]!, depth: max[1]! - min[1]!, length: max[2]! - min[2]! };
 }
 
 /** The cage's edges, followed along the skin so that they never sink into it. */

@@ -2,12 +2,12 @@ import { createWorker } from './create-worker';
 import type { Project } from '../core/project';
 import type { HeadCheck } from '../head/check';
 import type { RegionSet } from '../head/field';
-import type { HeadRig, HeadValues } from '../head/rig';
+import type { HeadRig, HeadValues, Stretch } from '../head/rig';
 import type { PreviewResult, ProductionResult } from './run';
 
 export type WorkerRequest =
   | { mode: 'preview' | 'production'; project: Project }
-  | { mode: 'head'; rig: HeadRig; regions: RegionSet; values: HeadValues; heightMm: number };
+  | { mode: 'head'; rig: HeadRig; regions: RegionSet; values: HeadValues; heightMm: number; stretch: Stretch };
 
 export type WorkerReply =
   | { type: 'progress'; labelZh: string; fraction: number }

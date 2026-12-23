@@ -14,7 +14,7 @@ test('a local head package opens, follows the brow slider and exports the change
   const frontOf = async (): Promise<number> => {
     await expect(page.getByTestId('head-check')).toContainText('未发现');
     const waiting = page.waitForEvent('download');
-    await page.getByRole('button', { name: '精细 STL' }).click();
+    await page.getByRole('button', { name: '面壳 STL' }).click();
     return boundsOf(readBinaryStl(new Uint8Array(readFileSync(await (await waiting).path()))).positions).min[1];
   };
   const before = await frontOf();
@@ -159,5 +159,48 @@ test('control lines, distribution and heat map follow each other, and survive un
   await page.getByLabel('控制线和热力图').uncheck();
   await expect(page.locator('.handle')).toHaveCount(0);
   await expect.poll(async () => coloured.equals(await canvas.screenshot())).toBe(false);
+  expect(errors).toEqual([]);
+});
+
+test('face and cap open together, stretch as one head and come apart', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto('./');
+  await page.getByRole('button', { name: '侧面' }).click();
+  const canvas = page.locator('canvas');
+  const changes = async (act: () => Promise<unknown>): Promise<void> => {
+    const before = await canvas.screenshot();
+    await act();
+    await expect.poll(async () => before.equals(await canvas.screenshot()), { timeout: 15_000 }).toBe(false);
+  };
+  await page.getByRole('button', { name: '整体' }).click();
+  const mm = async (axis: string): Promise<number> => parseFloat((await page.getByTestId(`size-${axis}`).textContent())!);
+  const before = { length: await mm('length'), width: await mm('width'), depth: await mm('depth') };
+  await changes(() => page.getByLabel('长度').fill('1.1'));
+  expect(await mm('length')).toBeCloseTo(before.length * 1.1, 0);
+  expect(await mm('width')).toBe(before.width);
+  await page.getByLabel('深度').fill('0.9');
+  await changes(() => page.getByLabel('爆炸距离').fill('30'));
+
+  await page.getByText('尺寸、检查和导出').click();
+  const save = async (name: string): Promise<Buffer> => {
+    const waiting = page.waitForEvent('download');
+    await page.getByRole('button', { name, exact: true }).click();
+    return readFileSync(await (await waiting).path());
+  };
+  await expect(page.getByTestId('head-check')).toContainText('未发现', { timeout: 15_000 });
+  const boxes: ReturnType<typeof boundsOf>[] = [];
+  for (const name of ['面壳 STL', '后盖 STL']) boxes.push(boundsOf(readBinaryStl(new Uint8Array(await save(name))).positions));
+  // The files hold the assembled position, whatever the exploded view shows.
+  const size = (k: number): number => Math.max(...boxes.map((b) => b.max[k]!)) - Math.min(...boxes.map((b) => b.min[k]!));
+  expect(size(2)).toBeCloseTo(await mm('length'), 0);
+  expect(size(1)).toBeCloseTo(await mm('depth'), 0);
+  expect((await save('精细 OBJ')).toString().match(/^o /gm)).toHaveLength(2);
+
+  const project = await save('保存');
+  await page.getByRole('button', { name: '重置' }).click();
+  expect(await mm('length')).toBe(before.length);
+  await page.getByTestId('import-head-project').setInputFiles({ name: 'a.json', mimeType: 'application/json', buffer: project });
+  await expect.poll(() => mm('length')).toBeCloseTo(before.length * 1.1, 0);
   expect(errors).toEqual([]);
 });

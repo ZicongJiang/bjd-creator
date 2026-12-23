@@ -1,14 +1,22 @@
 import { linesError, type ControlLines } from './lines';
 
-/** Quad control cage plus the default control lines of each editable region. */
-export interface HeadRig {
+/** One closed quad cage. */
+export interface Cage {
+  vertices: number[];
+  quads: number[];
+  /** Quads that touch the other part. Their border stays a sharp edge when the cage is subdivided. */
+  mate?: number[];
+}
+
+/** Control cage of the face shell plus the default control lines of each editable region. */
+export interface HeadRig extends Cage {
   format: 'bjd-head-rig';
   version: 2;
   id: string;
   nameZh: string;
   defaultHeightMm: number;
-  vertices: number[];
-  quads: number[];
+  /** The back of the skull. `open` is the direction that takes it off. */
+  cap?: Cage & { open: [number, number, number] };
   /** Vertices that never move: the inner wall and the rims of its openings. */
   locked: number[];
   /** Distance from the locked vertices, in cage units, over which weights fade in. */
@@ -38,7 +46,9 @@ export const HEAD_CONTROLS: RegionControl[] = [
 ];
 
 /** The editing panel's categories. A region opens once HEAD_CONTROLS has sliders for it. */
+export const WHOLE = '整体';
 export const CATEGORIES: { nameZh: string; regions: { id: string; nameZh: string }[] }[] = [
+  { nameZh: WHOLE, regions: [] },
   { nameZh: '骨相', regions: [{ id: 'brow_ridge', nameZh: '眉骨' }, { id: 'cheekbone', nameZh: '颧骨' }, { id: 'jaw_angle', nameZh: '下颌角' }] },
   { nameZh: '皮相', regions: [{ id: 'cheek_apple', nameZh: '苹果肌' }, { id: 'lower_cheek', nameZh: '下部面颊' }] },
   { nameZh: '眼', regions: [{ id: 'inner_canthus', nameZh: '内眼角' }, { id: 'outer_canthus', nameZh: '外眼角' }] },
@@ -61,6 +71,19 @@ export class RigError extends Error {}
 
 const MAX_VERTICES = 60_000;
 
+/** Validate one cage and return its vertex count. */
+function checkCage({ vertices, quads, mate = [] }: Partial<Cage>): number {
+  const count = Array.isArray(vertices) ? vertices.length / 3 : 0;
+  if (!Array.isArray(vertices) || !Number.isInteger(count) || count < 8 || count > MAX_VERTICES
+    || !vertices.every((v) => Number.isFinite(v))) throw new RigError('头模包的顶点数据不合法');
+  const below = (limit: number) => (i: unknown): boolean => Number.isInteger(i) && (i as number) >= 0 && (i as number) < limit;
+  if (!Array.isArray(quads) || quads.length === 0 || quads.length % 4 !== 0 || !quads.every(below(count))) {
+    throw new RigError('头模包的四边面数据不合法');
+  }
+  if (!Array.isArray(mate) || !mate.every(below(quads.length / 4))) throw new RigError('头模包的接缝数据不合法');
+  return count;
+}
+
 /** Validate untrusted rig text before any of it reaches the geometry code. */
 export function parseRig(text: string): HeadRig {
   let data: Partial<HeadRig> | null;
@@ -72,13 +95,14 @@ export function parseRig(text: string): HeadRig {
   if (typeof data !== 'object' || data === null || data.format !== 'bjd-head-rig' || data.version !== 2) {
     throw new RigError('不是头模包，或版本不支持');
   }
-  const { vertices, quads, locked, guard, regions, id, nameZh, defaultHeightMm } = data;
-  const count = Array.isArray(vertices) ? vertices.length / 3 : 0;
-  if (!Array.isArray(vertices) || !Number.isInteger(count) || count < 8 || count > MAX_VERTICES
-    || !vertices.every((v) => Number.isFinite(v))) throw new RigError('头模包的顶点数据不合法');
+  const { quads, locked, guard, regions, cap, id, nameZh, defaultHeightMm } = data;
+  const count = checkCage(data);
   const isIndex = (i: unknown): boolean => Number.isInteger(i) && (i as number) >= 0 && (i as number) < count;
-  if (!Array.isArray(quads) || quads.length === 0 || quads.length % 4 !== 0 || !quads.every(isIndex)) {
-    throw new RigError('头模包的四边面数据不合法');
+  if (cap !== undefined) {
+    checkCage(cap);
+    if (!Array.isArray(cap.open) || cap.open.length !== 3 || !(Math.abs(Math.hypot(...cap.open) - 1) < 1e-3)) {
+      throw new RigError('头模包的后盖方向不合法');
+    }
   }
   if (typeof id !== 'string' || typeof nameZh !== 'string' || typeof defaultHeightMm !== 'number'
     || !(defaultHeightMm > 0)) throw new RigError('头模包缺少名称或尺寸');
@@ -86,7 +110,7 @@ export function parseRig(text: string): HeadRig {
     throw new RigError('头模包的锁定区域不合法');
   }
   for (const { region } of HEAD_CONTROLS) {
-    const problem = linesError(regions?.[region], quads.length / 4);
+    const problem = linesError(regions?.[region], quads!.length / 4);
     if (problem) throw new RigError(`头模包的控制线 ${region} 不合法：${problem}`);
   }
   return data as HeadRig;
@@ -101,14 +125,20 @@ interface Step {
   /** Edge id of each quad side. */
   faceEdges: Uint32Array;
   valence: Uint32Array;
+  /** 1 on edges that stay sharp. */
+  sharp: Uint8Array;
+  /** The two neighbours along the sharp edge, for vertices on it. */
+  along: Map<number, [number, number]>;
 }
 
 const edgeKey = (a: number, b: number, nv: number): number => Math.min(a, b) * nv + Math.max(a, b);
 
-function planStep(quads: Uint32Array, nv: number): Step {
+/** `mate` marks quads of the mating surface. */
+function planStep(quads: Uint32Array, nv: number, mate: Uint8Array): Step {
   const edgeIds = new Map<number, number>();
   const edgeEnds: number[] = [];
   const edgeFaces: number[] = [];
+  const edgeMates: number[] = [];
   const faceEdges = new Uint32Array(quads.length);
   const valence = new Uint32Array(nv);
   for (let i = 0; i < quads.length; i++) {
@@ -121,20 +151,38 @@ function planStep(quads: Uint32Array, nv: number): Step {
       edgeIds.set(key, e);
       edgeEnds.push(a, b);
       edgeFaces.push(0);
+      edgeMates.push(0);
       valence[a]!++;
       valence[b]!++;
     }
     edgeFaces[e]!++;
+    edgeMates[e]! += mate[i >> 2]!;
     faceEdges[i] = e;
   }
   if (edgeFaces.some((n) => n !== 2)) throw new RigError('控制网格不是封闭曲面');
   if (valence.includes(0)) throw new RigError('控制网格含有孤立顶点');
-  return { quads, nv, nf: quads.length / 4, edgeEnds: new Uint32Array(edgeEnds), faceEdges, valence };
+  const sharp = Uint8Array.from(edgeMates, (n) => (n === 1 ? 1 : 0));
+  const ends = new Map<number, number[]>();
+  sharp.forEach((on, e) => {
+    if (!on) return;
+    for (const [a, b] of [[edgeEnds[e * 2]!, edgeEnds[e * 2 + 1]!], [edgeEnds[e * 2 + 1]!, edgeEnds[e * 2]!]] as const) {
+      const list = ends.get(a);
+      if (list) list.push(b); else ends.set(a, [b]);
+    }
+  });
+  for (const list of ends.values()) if (list.length !== 2) throw new RigError('头模包的接缝不是简单的环');
+  return {
+    quads, nv, nf: quads.length / 4, edgeEnds: new Uint32Array(edgeEnds), faceEdges, valence, sharp,
+    along: ends as unknown as Map<number, [number, number]>,
+  };
 }
 
-/** Refine `c` interleaved values per vertex. */
+/**
+ * Refine `c` interleaved values per vertex. Along a sharp edge only the edge itself
+ * counts, so two parts with the same mating surface still match after refining.
+ */
 function refine(step: Step, data: Float64Array, c: number): Float64Array {
-  const { quads, nv, nf, edgeEnds, faceEdges, valence } = step;
+  const { quads, nv, nf, edgeEnds, faceEdges, valence, sharp, along } = step;
   const ne = edgeEnds.length / 2;
   const out = new Float64Array((nv + nf + ne) * c);
   const faceAt = nv * c;
@@ -158,7 +206,8 @@ function refine(step: Step, data: Float64Array, c: number): Float64Array {
     const b = edgeEnds[e * 2 + 1]!;
     for (let j = 0; j < c; j++) {
       const mid = (data[a * c + j]! + data[b * c + j]!) / 2;
-      out[edgeAt + e * c + j]! += mid / 2;
+      if (sharp[e]) out[edgeAt + e * c + j] = mid;
+      else out[edgeAt + e * c + j]! += mid / 2;
       midSum[a * c + j]! += mid;
       midSum[b * c + j]! += mid;
     }
@@ -168,6 +217,9 @@ function refine(step: Step, data: Float64Array, c: number): Float64Array {
     for (let i = v * c; i < (v + 1) * c; i++) {
       out[i] = (faceSum[i]! / n + (2 * midSum[i]!) / n + (n - 3) * data[i]!) / n;
     }
+  }
+  for (const [v, [a, b]] of along) {
+    for (let j = 0; j < c; j++) out[v * c + j] = 0.75 * data[v * c + j]! + 0.125 * (data[a * c + j]! + data[b * c + j]!);
   }
   return out;
 }
@@ -221,6 +273,8 @@ export interface HeadMesh {
   quads: Uint32Array;
   /** Two triangles per quad. */
   triangles: Uint32Array;
+  /** 1 on quads of the mating surface. */
+  mate: Uint8Array;
 }
 
 /** How far each vertex follows a slider, by group such as brow_ridge_L. */
@@ -230,27 +284,29 @@ export interface Weights {
   moving: Uint32Array;
 }
 
-/** The fixed shape. Nothing here changes after creation, so edits cannot add up. */
-export class HeadModel {
+/** The fixed shape of one part. Nothing here changes after creation, so edits cannot add up. */
+export class CageModel {
   private readonly meshes: HeadMesh[] = [];
   private readonly steps: Step[] = [];
 
-  constructor(readonly rig: HeadRig) {
-    this.meshes.push(toMesh(0, new Float64Array(rig.vertices), new Uint32Array(rig.quads)));
+  constructor({ vertices, quads, mate = [] }: Cage) {
+    const flags = new Uint8Array(quads.length / 4);
+    for (const quad of mate) flags[quad] = 1;
+    this.meshes.push(toMesh(0, new Float64Array(vertices), new Uint32Array(quads), flags));
   }
 
   mesh(level: number): HeadMesh {
     while (this.meshes.length <= level) {
       const last = this.meshes.at(-1)!;
       const step = this.step(last.level);
-      this.meshes.push(toMesh(last.level + 1, refine(step, last.base, 3), childQuads(step)));
+      this.meshes.push(toMesh(last.level + 1, refine(step, last.base, 3), childQuads(step), Uint8Array.from({ length: last.mate.length * 4 }, (_, i) => last.mate[i >> 2]!)));
     }
     return this.meshes[level]!;
   }
 
   private step(level: number): Step {
     const mesh = this.meshes[level]!;
-    return (this.steps[level] ??= planStep(mesh.quads, mesh.count));
+    return (this.steps[level] ??= planStep(mesh.quads, mesh.count, mesh.mate));
   }
 
   /** Carry one value per vertex to another level. */
@@ -314,13 +370,23 @@ export class HeadModel {
   private mirrored: { vertices: Uint32Array; faces: Uint32Array | null } | null = null;
 }
 
-function toMesh(level: number, base: Float64Array, quads: Uint32Array): HeadMesh {
+/** The face shell, which the sliders edit, and the cap that closes it. */
+export class HeadModel extends CageModel {
+  readonly cap: CageModel | null;
+
+  constructor(readonly rig: HeadRig) {
+    super(rig);
+    this.cap = rig.cap ? new CageModel(rig.cap) : null;
+  }
+}
+
+function toMesh(level: number, base: Float64Array, quads: Uint32Array, mate: Uint8Array): HeadMesh {
   const triangles = new Uint32Array((quads.length / 4) * 6);
   for (let f = 0; f < quads.length / 4; f++) {
     const [a, b, c, d] = [0, 1, 2, 3].map((k) => quads[f * 4 + k]!) as [number, number, number, number];
     triangles.set([a, b, c, a, c, d], f * 6);
   }
-  return { level, count: base.length / 3, base, quads, triangles };
+  return { level, count: base.length / 3, base, quads, triangles, mate };
 }
 
 function mirrorFaces(quads: Uint32Array, vertices: Uint32Array): Uint32Array {
@@ -357,12 +423,34 @@ export function pointAt(mesh: HeadMesh, positions: Float64Array, anchor: Anchor)
   return out;
 }
 
+/** Millimetres per cage unit: across, front to back, and up. */
+export type Scale = [x: number, y: number, z: number];
+
+/** Stretch of the whole assembled head. 1 is the original proportion. */
+export interface Stretch {
+  width: number;
+  depth: number;
+  length: number;
+}
+
+export const NO_STRETCH: Stretch = { width: 1, depth: 1, length: 1 };
+export const MIN_STRETCH = 0.8;
+export const MAX_STRETCH = 1.2;
+
+/** `heightMm` is the height of the unstretched face shell. */
+export function headScale(rig: HeadRig, heightMm: number, { width, depth, length }: Stretch): Scale {
+  const mm = heightMm / rigHeight(rig);
+  return [mm * width, mm * depth, mm * length];
+}
+
+export const scaled = (mesh: HeadMesh, scale: Scale): Float64Array => mesh.base.map((x, i) => x * scale[i % 3]!);
+
 /**
  * Position in millimetres: p = scale * base + sum(weight * slider * axis).
- * It always starts from the rest shape.
+ * It always starts from the rest shape. Sliders keep their millimetres when the head is stretched.
  */
-export function deform(mesh: HeadMesh, values: HeadValues, scale: number, weights: Weights): Float64Array {
-  const out = mesh.base.map((x) => x * scale);
+export function deform(mesh: HeadMesh, values: HeadValues, scale: Scale, weights: Weights): Float64Array {
+  const out = scaled(mesh, scale);
   for (const control of HEAD_CONTROLS) {
     for (const side of ['L', 'R'] as const) {
       const mm = values[control.id]?.[side] ?? 0;
@@ -388,13 +476,24 @@ export function rigHeight(rig: HeadRig): number {
   return max - min;
 }
 
-export function writeObj(name: string, positions: ArrayLike<number>, faces: ArrayLike<number>, corners: 3 | 4): string {
-  const lines = ['# unit: mm, Z up, face -Y', `o ${name}`];
-  for (let i = 0; i < positions.length; i += 3) {
-    lines.push(`v ${positions[i]!.toFixed(5)} ${positions[i + 1]!.toFixed(5)} ${positions[i + 2]!.toFixed(5)}`);
-  }
-  for (let i = 0; i < faces.length; i += corners) {
-    lines.push(`f ${Array.from({ length: corners }, (_, k) => faces[i + k]! + 1).join(' ')}`);
+export interface ObjPart {
+  name: string;
+  positions: ArrayLike<number>;
+  faces: ArrayLike<number>;
+}
+
+export function writeObj(parts: ObjPart[], corners: 3 | 4): string {
+  const lines = ['# unit: mm, Z up, face -Y'];
+  let first = 1;
+  for (const { name, positions, faces } of parts) {
+    lines.push(`o ${name}`);
+    for (let i = 0; i < positions.length; i += 3) {
+      lines.push(`v ${positions[i]!.toFixed(5)} ${positions[i + 1]!.toFixed(5)} ${positions[i + 2]!.toFixed(5)}`);
+    }
+    for (let i = 0; i < faces.length; i += corners) {
+      lines.push(`f ${Array.from({ length: corners }, (_, k) => faces[i + k]! + first).join(' ')}`);
+    }
+    first += positions.length / 3;
   }
   return `${lines.join('\n')}\n`;
 }

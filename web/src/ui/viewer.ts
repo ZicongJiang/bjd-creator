@@ -7,7 +7,7 @@ import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { TriMesh } from '../core/stl';
-import { inTriangle, type Anchor } from '../head/rig';
+import { inTriangle, type Anchor, type HeadMesh } from '../head/rig';
 import type { PartMeshes } from '../production/run';
 import type { Project } from '../core/project';
 
@@ -47,7 +47,11 @@ export class Viewer {
   private readonly resize: ResizeObserver;
   private explode = 0;
   private model: Mesh | null = null;
-  private head: { skin: Mesh; lines: LineSegments } | null = null;
+  /** Face shell with everything drawn on it, and the cap. Each moves as one when exploded. */
+  private readonly face = new Group();
+  private head: { face: Skin; cap: Skin | null } | null = null;
+  private headHeight = 80;
+  private headExplode = 0;
   private readonly strips: LineSegments2[] = [];
   private readonly dots = new Map<string, { element: HTMLElement; handle: Handle }>();
   /** Called while a dot is dragged over the skin, with a point on the shown mesh, and once at the end with null. */
@@ -67,7 +71,7 @@ export class Viewer {
     this.marker = new Mesh(new SphereGeometry(1.2), new MeshStandardMaterial({ color: '#c62828', depthTest: false }));
     this.marker.renderOrder = 2;
     this.marker.visible = false;
-    this.production.add(this.overlaps, this.marker);
+    this.production.add(this.overlaps, this.marker, this.face);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.addEventListener('change', this.render);
     this.resize = new ResizeObserver(this.fit);
@@ -132,41 +136,42 @@ export class Viewer {
     this.setExplode(this.explode);
   }
 
-  /** Show a head model standing on z = 0. A second call swaps the mesh and keeps the camera. */
-  initHead(triangles: Uint32Array, lines: Uint32Array): void {
-    if (this.head) {
-      for (const old of [this.head.skin, this.head.lines]) {
-        old.removeFromParent();
-        old.geometry.dispose();
-        (old.material as MeshStandardMaterial | LineBasicMaterial).dispose();
-      }
-    }
-    const skin = new Mesh(new BufferGeometry(), new MeshStandardMaterial({
-      color: '#ffffff', vertexColors: true, roughness: 0.6, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2,
-    }));
-    skin.geometry.setIndex(new BufferAttribute(triangles, 1));
-    const net = new LineSegments(new BufferGeometry(), new LineBasicMaterial({ color: '#1d3b38', transparent: true, opacity: 0.6 }));
-    net.geometry.setIndex(new BufferAttribute(lines, 1));
-    this.head = { skin, lines: net };
-    this.production.add(skin, net);
+  /** Show a head standing on z = 0. A second call swaps the meshes and keeps the camera. */
+  initHead(face: HeadMesh, cap: HeadMesh | null, faceLines: Uint32Array, capLines: Uint32Array | null): void {
+    this.head?.face.dispose();
+    this.head?.cap?.dispose();
+    this.head = { face: new Skin(face, faceLines), cap: cap && capLines ? new Skin(cap, capLines) : null };
+    this.face.add(this.head.face.group);
+    if (this.head.cap) this.production.add(this.head.cap.group);
   }
 
+  /** Fit the view to a head of this height. */
   setHeadHeight(heightMm: number): void {
-    this.production.position.y = -heightMm / 2;
-    this.camera.zoom = 125 / heightMm;
+    this.headHeight = heightMm;
+    this.camera.zoom = 110 / heightMm / this.spread(this.headExplode);
     this.fit();
   }
 
-  updateHead(skin: Float64Array, colors: Float32Array, showCage: boolean): void {
+  /** How much more room the head needs with its parts this far apart. */
+  private spread(distance: number): number {
+    return 1 + (0.7 * distance) / this.headHeight;
+  }
+
+  updateHead(face: Float64Array, cap: Float64Array | null, colors: Float32Array | null, showCage: boolean, topMm: number): void {
     if (!this.head) return;
-    const { geometry } = this.head.skin;
-    geometry.setAttribute('position', new BufferAttribute(new Float32Array(skin), 3));
-    geometry.setAttribute('color', new BufferAttribute(colors, 3));
-    geometry.setAttribute('normal', new BufferAttribute(smoothNormals(skin, geometry.index!.array), 3));
-    geometry.computeBoundingSphere();
-    this.head.lines.geometry.setAttribute('position', geometry.getAttribute('position'));
-    this.head.lines.geometry.boundingSphere = geometry.boundingSphere;
-    this.head.lines.visible = showCage;
+    this.production.position.y = -topMm / 2;
+    this.head.face.update(face, colors, showCage);
+    if (cap) this.head.cap?.update(cap, null, showCage);
+    this.render();
+  }
+
+  /** Move face and cap apart along `open`, and step back so that both stay in view. */
+  explodeHead(distance: number, open: readonly [number, number, number]): void {
+    this.camera.zoom *= this.spread(this.headExplode) / this.spread(distance);
+    this.headExplode = distance;
+    this.face.position.set(...open).multiplyScalar(-distance / 2);
+    this.head?.cap?.group.position.set(...open).multiplyScalar(distance / 2);
+    this.camera.updateProjectionMatrix();
     this.render();
   }
 
@@ -184,7 +189,7 @@ export class Viewer {
       strip.geometry = new LineSegmentsGeometry();
       if (segments.length > 0) strip.geometry.setPositions(segments);
       strip.visible = segments.length > 0;
-      this.production.add(strip);
+      this.face.add(strip);
     });
     for (const unused of this.strips.slice(lines.length)) unused.visible = false;
     const wanted = new Set(handles.map((h) => h.id));
@@ -219,18 +224,19 @@ export class Viewer {
     const box = this.renderer.domElement.getBoundingClientRect();
     const ray = new Raycaster();
     ray.setFromCamera(new Vector2(((clientX - box.left) / box.width) * 2 - 1, 1 - ((clientY - box.top) / box.height) * 2), this.camera);
-    const hit = ray.intersectObject(this.head.skin)[0];
+    const hit = ray.intersectObject(this.head.face.mesh)[0];
     return hit?.barycoord ? inTriangle(hit.faceIndex!, hit.barycoord.y, hit.barycoord.z) : null;
   }
 
   private placeDots(): void {
-    const normals = this.head?.skin.geometry.getAttribute('normal');
+    const normals = this.head?.face.mesh.geometry.getAttribute('normal');
     if (!normals || this.dots.size === 0) return;
+    this.face.updateWorldMatrix(true, false);
     const view = this.camera.getWorldDirection(new Vector3());
     const { clientWidth: w, clientHeight: h } = this.host;
     for (const { element, handle } of this.dots.values()) {
-      const normal = new Vector3().fromBufferAttribute(normals, handle.vertex).transformDirection(this.production.matrixWorld);
-      const at = this.production.localToWorld(new Vector3(...handle.at)).project(this.camera);
+      const normal = new Vector3().fromBufferAttribute(normals, handle.vertex).transformDirection(this.face.matrixWorld);
+      const at = this.face.localToWorld(new Vector3(...handle.at)).project(this.camera);
       element.hidden = normal.dot(view) > -0.1;
       element.style.transform = `translate(${((at.x + 1) / 2) * w}px, ${((1 - at.y) / 2) * h}px)`;
     }
@@ -298,8 +304,69 @@ function toGeometry(data: TriMesh): BufferGeometry {
   return geometry;
 }
 
+const SKIN = [0.66, 0.6, 0.54] as const;
+
+/** One part of the head as drawn: smooth skin with a sharp edge around the mating surface. */
+class Skin {
+  readonly group = new Group();
+  readonly mesh: Mesh<BufferGeometry, MeshStandardMaterial>;
+  private readonly lines: LineSegments<BufferGeometry, LineBasicMaterial>;
+  /** Extra copies of the vertices on the sharp edge, so that each side has its own normal. */
+  private readonly copies: Uint32Array;
+  private readonly triangles: Uint32Array;
+
+  constructor({ count, quads, triangles, mate }: HeadMesh, lines: Uint32Array) {
+    const outside = new Uint8Array(count);
+    for (let i = 0; i < quads.length; i++) if (!mate[i >> 2]) outside[quads[i]!] = 1;
+    const copyOf = new Map<number, number>();
+    this.triangles = triangles.slice();
+    for (let i = 0; i < triangles.length; i++) {
+      const v = triangles[i]!;
+      if (!mate[Math.floor(i / 6)] || !outside[v]) continue;
+      let copy = copyOf.get(v);
+      if (copy === undefined) copyOf.set(v, copy = count + copyOf.size);
+      this.triangles[i] = copy;
+    }
+    this.copies = Uint32Array.from(copyOf.keys());
+    this.mesh = new Mesh(new BufferGeometry(), new MeshStandardMaterial({
+      color: '#ffffff', vertexColors: true, roughness: 0.6, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2,
+    }));
+    this.mesh.geometry.setIndex(new BufferAttribute(this.triangles, 1));
+    this.lines = new LineSegments(new BufferGeometry(), new LineBasicMaterial({ color: '#1d3b38', transparent: true, opacity: 0.6 }));
+    this.lines.geometry.setIndex(new BufferAttribute(lines, 1));
+    this.group.add(this.mesh, this.lines);
+  }
+
+  update(positions: Float64Array, colors: Float32Array | null, showLines: boolean): void {
+    const n = positions.length;
+    const all = new Float32Array(n + this.copies.length * 3);
+    const tint = new Float32Array(all.length);
+    all.set(positions);
+    if (colors) tint.set(colors); else for (let i = 0; i < n; i++) tint[i] = SKIN[i % 3]!;
+    this.copies.forEach((v, i) => {
+      for (let k = 0; k < 3; k++) {
+        all[n + i * 3 + k] = all[v * 3 + k]!;
+        tint[n + i * 3 + k] = tint[v * 3 + k]!;
+      }
+    });
+    const { geometry } = this.mesh;
+    geometry.setAttribute('position', new BufferAttribute(all, 3));
+    geometry.setAttribute('color', new BufferAttribute(tint, 3));
+    geometry.setAttribute('normal', new BufferAttribute(smoothNormals(all, this.triangles), 3));
+    geometry.computeBoundingSphere();
+    this.lines.geometry.setAttribute('position', geometry.getAttribute('position'));
+    this.lines.geometry.boundingSphere = geometry.boundingSphere;
+    this.lines.visible = showLines;
+  }
+
+  dispose(): void {
+    this.group.removeFromParent();
+    for (const part of [this.mesh, this.lines]) { part.geometry.dispose(); part.material.dispose(); }
+  }
+}
+
 /** Area-weighted vertex normals. Does what computeVertexNormals does, several times faster. */
-function smoothNormals(p: Float64Array, triangles: ArrayLike<number>): Float32Array {
+function smoothNormals(p: ArrayLike<number>, triangles: ArrayLike<number>): Float32Array {
   const out = new Float32Array(p.length);
   for (let i = 0; i < triangles.length; i += 3) {
     const a = triangles[i]! * 3;

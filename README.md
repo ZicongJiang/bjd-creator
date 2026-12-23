@@ -1,6 +1,6 @@
 # BJD Creator
 
-在浏览器里调整 BJD 头模、检查装配并导出 STL。目前有两个几何测试件，以及青岚头模的眉骨控制。
+在浏览器里调整 BJD 头模、检查装配并导出 STL。目前有两个几何测试件，以及青岚头模（面壳和后盖）的眉骨、整体尺寸和爆炸视图。
 
 ## 运行
 
@@ -39,7 +39,7 @@ blender -b --factory-startup --disable-autoexec --python-exit-code 1 \
 
 ## 头模控制区域
 
-`tools/build_rig.py` 从控制网格 OBJ 和 `tools/qinglan.regions.json` 生成网页用的头模包（`.rig.json`），只需要 Python，不需要 Blender。用法见文件开头。默认控制线写在 `regions.json` 里。
+`tools/build_rig.py` 从面壳、后盖的控制网格 OBJ 和 `tools/qinglan.regions.json` 生成网页用的头模包（`.rig.json`），只需要 Python，不需要 Blender。用法见文件开头。默认控制线写在 `regions.json` 里。
 
 生成双击就能打开的单文件页面：
 

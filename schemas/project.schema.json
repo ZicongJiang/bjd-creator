@@ -65,6 +65,13 @@
       "properties": {
         "id": { "type": "string", "maxLength": 64 },
         "heightMm": { "type": "number", "minimum": 10, "maximum": 400 },
+        "stretch": {
+          "description": "Proportions of the whole head: left-right, front-back, up-down. Missing means 1.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["width", "depth", "length"],
+          "properties": { "width": { "type": "number", "minimum": 0.8, "maximum": 1.2 }, "depth": { "type": "number", "minimum": 0.8, "maximum": 1.2 }, "length": { "type": "number", "minimum": 0.8, "maximum": 1.2 } }
+        },
         "regions": {
           "description": "Control lines and reach by region and side, such as brow_ridge_L. Missing in files saved before 2026-12-23.",
           "type": "object",
