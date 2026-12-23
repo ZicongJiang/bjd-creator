@@ -1,5 +1,5 @@
 import {
-  AmbientLight, BufferAttribute, BufferGeometry, Color, DirectionalLight, DoubleSide, Group, Mesh,
+  AmbientLight, BufferAttribute, BufferGeometry, Color, DirectionalLight, DoubleSide, Group, LineBasicMaterial, LineSegments, Mesh,
   MeshStandardMaterial, OrthographicCamera, Plane, Scene, SphereGeometry, Vector3, WebGLRenderer,
 } from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
@@ -31,6 +31,7 @@ export class Viewer {
   private readonly resize: ResizeObserver;
   private explode = 0;
   private model: Mesh | null = null;
+  private head: { skin: Mesh; lines: LineSegments } | null = null;
 
   constructor(private readonly host: HTMLElement) {
     host.append(this.renderer.domElement);
@@ -107,6 +108,38 @@ export class Viewer {
     }
     this.marker.visible = false;
     this.setExplode(this.explode);
+  }
+
+  /** Show a head model of the given height, standing on z = 0. */
+  initHead(triangles: Uint32Array, lines: Uint32Array, heightMm: number): void {
+    const skin = new Mesh(new BufferGeometry(), new MeshStandardMaterial({
+      color: '#ffffff', vertexColors: true, roughness: 0.6, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2,
+    }));
+    skin.geometry.setIndex(new BufferAttribute(triangles, 1));
+    const net = new LineSegments(new BufferGeometry(), new LineBasicMaterial({ color: '#1d3b38', transparent: true, opacity: 0.6 }));
+    net.geometry.setIndex(new BufferAttribute(lines, 1));
+    this.head = { skin, lines: net };
+    this.production.add(skin, net);
+    this.setHeadHeight(heightMm);
+  }
+
+  setHeadHeight(heightMm: number): void {
+    this.production.position.y = -heightMm / 2;
+    this.camera.zoom = 125 / heightMm;
+    this.fit();
+  }
+
+  updateHead(skin: Float64Array, cage: Float64Array, colors: Float32Array, showCage: boolean): void {
+    if (!this.head) return;
+    const { geometry } = this.head.skin;
+    geometry.setAttribute('position', new BufferAttribute(new Float32Array(skin), 3));
+    geometry.setAttribute('color', new BufferAttribute(colors, 3));
+    geometry.computeVertexNormals();
+    geometry.computeBoundingSphere();
+    this.head.lines.geometry.setAttribute('position', new BufferAttribute(new Float32Array(cage), 3));
+    this.head.lines.geometry.computeBoundingSphere();
+    this.head.lines.visible = showCage;
+    this.render();
   }
 
   /** Move parts along their real assembly directions. */

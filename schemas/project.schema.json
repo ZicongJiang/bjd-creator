@@ -7,7 +7,7 @@
   "required": ["schemaVersion", "assetId", "assetVersion", "eyeMode", "mouthMode", "profileId", "unit", "controls", "symmetry", "fit", "view"],
   "properties": {
     "schemaVersion": { "const": 1 },
-    "assetId": { "enum": ["T02-CUBE", "T03-SHELL", "R01", "A01", "A02"] },
+    "assetId": { "enum": ["T02-CUBE", "T03-SHELL", "LOCAL-HEAD", "R01", "A01", "A02"] },
     "assetVersion": { "type": "string", "maxLength": 32 },
     "eyeMode": { "const": "open" },
     "mouthMode": { "enum": ["sculpted", "none"] },
@@ -31,6 +31,16 @@
         "keyWidth": { "type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 20 },
         "wallMin": { "type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 20 },
         "gapPerSide": { "type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 2 }
+      }
+    },
+    "rig": {
+      "description": "Local head model this project belongs to, and the real height it is scaled to.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "heightMm"],
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "heightMm": { "type": "number", "minimum": 10, "maximum": 400 }
       }
     },
     "view": {

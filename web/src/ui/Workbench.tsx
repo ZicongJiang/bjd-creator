@@ -1,6 +1,7 @@
 import { strToU8, zipSync } from 'fflate';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { assetUrl } from '../core/asset-url';
 import { applyWeights, bakeToProduction, readMorphAsset, type MorphAsset } from '../core/morph';
 import { ASSETS, morphWeights, productionKey, serializeProject, type Project } from '../core/project';
 import { boundsOf, writeBinaryStl } from '../core/stl';
@@ -66,7 +67,7 @@ export function Workbench({ initial, onNew, onImport }: Props) {
   useEffect(() => {
     if (!asset.glb) return;
     let alive = true;
-    new GLTFLoader().loadAsync(import.meta.env.BASE_URL + asset.glb).then((gltf) => {
+    new GLTFLoader().loadAsync(assetUrl(asset.glb)).then((gltf) => {
       if (!alive) return;
       const found = readMorphAsset(gltf.scene, Object.keys(morphWeights(initial)));
       viewer.current?.setModel(found.mesh);

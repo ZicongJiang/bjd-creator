@@ -9,8 +9,20 @@
     "template": "blender/templates/T02-CUBE.blend",
     "glb": "assets/T02-CUBE.glb",
     "controls": {
-      "width": { "labelZh": "宽度", "min": -1, "max": 1, "pos": "width_pos", "neg": "width_neg" },
-      "frontDepth": { "labelZh": "正面前突", "min": -1, "max": 1, "pos": "front_depth_pos", "neg": "front_depth_neg" }
+      "width": {
+        "labelZh": "宽度",
+        "min": -1,
+        "max": 1,
+        "pos": "width_pos",
+        "neg": "width_neg"
+      },
+      "frontDepth": {
+        "labelZh": "正面前突",
+        "min": -1,
+        "max": 1,
+        "pos": "front_depth_pos",
+        "neg": "front_depth_neg"
+      }
     }
   },
   "T03-SHELL": {
@@ -23,23 +35,94 @@
     "template": null,
     "glb": null,
     "controls": {
-      "headWidth": { "labelZh": "壳体宽度", "min": -1, "max": 1 },
-      "eyeSpacing": { "labelZh": "孔距", "min": -1, "max": 1 }
+      "headWidth": {
+        "labelZh": "壳体宽度",
+        "min": -1,
+        "max": 1
+      },
+      "eyeSpacing": {
+        "labelZh": "孔距",
+        "min": -1,
+        "max": 1
+      }
+    }
+  },
+  "LOCAL-HEAD": {
+    "version": "0.1.0",
+    "kind": "local",
+    "available": true,
+    "nameZh": "本地头模",
+    "engine": "cage",
+    "mouthMode": "sculpted",
+    "template": null,
+    "glb": null,
+    "controls": {
+      "browUp_L": {
+        "labelZh": "眉骨上下（左）",
+        "min": -1,
+        "max": 1
+      },
+      "browUp_R": {
+        "labelZh": "眉骨上下（右）",
+        "min": -1,
+        "max": 1
+      },
+      "browOut_L": {
+        "labelZh": "眉骨左右（左）",
+        "min": -1,
+        "max": 1
+      },
+      "browOut_R": {
+        "labelZh": "眉骨左右（右）",
+        "min": -1,
+        "max": 1
+      },
+      "browForward_L": {
+        "labelZh": "眉骨前后（左）",
+        "min": -1,
+        "max": 1
+      },
+      "browForward_R": {
+        "labelZh": "眉骨前后（右）",
+        "min": -1,
+        "max": 1
+      }
     }
   },
   "R01": {
-    "version": "draft.0", "kind": "head", "available": false,
-    "nameZh": "R01 三次元 · 开眼 · 有嘴", "reasonZh": "等待批准的头模（T04）",
-    "engine": "morph", "mouthMode": "sculpted", "template": null, "glb": null, "controls": {}
+    "version": "draft.0",
+    "kind": "head",
+    "available": false,
+    "nameZh": "R01 三次元 · 开眼 · 有嘴",
+    "reasonZh": "等待批准的头模（T04）",
+    "engine": "morph",
+    "mouthMode": "sculpted",
+    "template": null,
+    "glb": null,
+    "controls": {}
   },
   "A01": {
-    "version": "draft.0", "kind": "head", "available": false,
-    "nameZh": "A01 二次元 · 开眼 · 有嘴", "reasonZh": "排在 R01 之后（T10）",
-    "engine": "morph", "mouthMode": "sculpted", "template": null, "glb": null, "controls": {}
+    "version": "draft.0",
+    "kind": "head",
+    "available": false,
+    "nameZh": "A01 二次元 · 开眼 · 有嘴",
+    "reasonZh": "排在 R01 之后（T10）",
+    "engine": "morph",
+    "mouthMode": "sculpted",
+    "template": null,
+    "glb": null,
+    "controls": {}
   },
   "A02": {
-    "version": "draft.0", "kind": "head", "available": false,
-    "nameZh": "A02 二次元 · 开眼 · 无嘴", "reasonZh": "排在 R01 之后（T10）",
-    "engine": "morph", "mouthMode": "none", "template": null, "glb": null, "controls": {}
+    "version": "draft.0",
+    "kind": "head",
+    "available": false,
+    "nameZh": "A02 二次元 · 开眼 · 无嘴",
+    "reasonZh": "排在 R01 之后（T10）",
+    "engine": "morph",
+    "mouthMode": "none",
+    "template": null,
+    "glb": null,
+    "controls": {}
   }
 }

@@ -1,11 +1,21 @@
 import { useRef, useState } from 'react';
 import { ASSETS, createProject, parseProject, type AssetId, type Project } from '../core/project';
+import { parseRig, type HeadRig } from '../head/rig';
+import { HeadBench } from './HeadBench';
 import { Workbench } from './Workbench';
+
+/** The private offline page carries its head model in this element. */
+function embeddedRig(): HeadRig | null {
+  const text = document.getElementById('embedded-rig')?.textContent;
+  return text ? parseRig(text) : null;
+}
 
 export function App() {
   const [opened, setOpened] = useState<{ project: Project; key: number } | null>(null);
+  const [rig, setRig] = useState<HeadRig | null>(embeddedRig);
   const [error, setError] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const rigInput = useRef<HTMLInputElement>(null);
 
   const open = (project: Project): void => {
     setError(null);
@@ -14,10 +24,22 @@ export function App() {
   const importFile = async (file: File | undefined): Promise<void> => {
     if (!file) return;
     try {
-      open(parseProject(await file.text()));
+      const project = parseProject(await file.text());
+      if (project.assetId === 'LOCAL-HEAD') throw new Error('请先打开对应的头模包，再在里面导入工程');
+      open(project);
     } catch (cause) {
       // The current project stays as it is when an import fails.
       setError(`导入失败：${cause instanceof Error ? cause.message : String(cause)}`);
+    }
+  };
+
+  const openRig = async (file: File | undefined): Promise<void> => {
+    if (!file) return;
+    try {
+      setRig(parseRig(await file.text()));
+      setError(null);
+    } catch (cause) {
+      setError(`打开失败：${cause instanceof Error ? cause.message : String(cause)}`);
     }
   };
 
@@ -31,6 +53,7 @@ export function App() {
     <div className="alert" role="alert">{error}<button onClick={() => setError(null)}>关闭</button></div>
   );
 
+  if (rig) return <HeadBench rig={rig} onClose={() => setRig(null)} />;
   if (opened) {
     return (
       <>
@@ -58,7 +81,14 @@ export function App() {
         ))}
       </div>
       <h2>头模</h2>
+      <input
+        ref={rigInput} type="file" accept=".json" hidden data-testid="open-rig"
+        onChange={(e) => { void openRig(e.target.files?.[0]); e.target.value = ''; }}
+      />
       <div className="cards">
+        <button className="card" onClick={() => rigInput.current?.click()}>
+          打开本地头模包<small>选择 .rig.json 文件，只在本机读取</small>
+        </button>
         {entries.filter(([, a]) => a.kind === 'head').map(([id, asset]) => (
           <button key={id} className="card" disabled>
             {asset.nameZh}<small>{asset.reasonZh}</small>

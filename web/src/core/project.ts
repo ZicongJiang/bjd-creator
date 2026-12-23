@@ -12,11 +12,11 @@ export interface ControlSpec {
 
 export interface AssetSpec {
   version: string;
-  kind: 'fixture' | 'head';
+  kind: 'fixture' | 'local' | 'head';
   available: boolean;
   nameZh: string;
   reasonZh?: string;
-  engine: 'morph' | 'solid';
+  engine: 'morph' | 'solid' | 'cage';
   mouthMode: 'sculpted' | 'none';
   template: string | null;
   glb: string | null;
@@ -45,6 +45,8 @@ export interface Project {
   controls: Record<string, number>;
   symmetry: boolean;
   fit: Fit;
+  /** Set only for LOCAL-HEAD. */
+  rig?: { id: string; heightMm: number };
   view: {
     camera: 'front' | 'side' | 'back' | 'three-quarter';
     projection: 'ortho' | 'perspective';
@@ -119,6 +121,7 @@ export function parseProject(text: string): Project {
       `资产版本不匹配：工程需要 ${project.assetId} ${project.assetVersion}，当前为 ${asset.version}`,
     );
   }
+  if ((asset.engine === 'cage') !== (project.rig !== undefined)) throw new ProjectError('工程的头模信息不完整');
   if (project.mouthMode !== asset.mouthMode) throw new ProjectError(`${project.assetId} 的嘴部模式不匹配`);
   for (const [name, value] of Object.entries(project.controls)) {
     const spec = Object.hasOwn(asset.controls, name) ? asset.controls[name] : undefined;
@@ -137,9 +140,9 @@ export function serializeProject(project: Project): string {
 
 /** Only fields that change printed geometry. View and camera are left out on purpose. */
 export function productionKey(project: Project): string {
-  const { assetId, assetVersion, eyeMode, mouthMode, profileId, controls, fit } = project;
+  const { assetId, assetVersion, eyeMode, mouthMode, profileId, controls, fit, rig } = project;
   const sorted = Object.fromEntries(Object.entries(controls).sort(([a], [b]) => (a < b ? -1 : 1)));
-  return JSON.stringify({ assetId, assetVersion, eyeMode, mouthMode, profileId, controls: sorted, fit });
+  return JSON.stringify({ assetId, assetVersion, eyeMode, mouthMode, profileId, controls: sorted, fit, rig });
 }
 
 /** Split each signed control into its positive and negative shape-key weights. */

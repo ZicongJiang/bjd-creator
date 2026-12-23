@@ -4,9 +4,12 @@
 *.pdf
 node_modules/
 dist/
+dist-standalone/
 test-results/
 playwright-report/
 # Private source material and local work
+# Head models stay local until their licence is confirmed
+/assets/
 raw/
 private/
 /output/

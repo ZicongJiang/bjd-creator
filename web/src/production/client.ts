@@ -1,15 +1,18 @@
+import { createWorker } from './create-worker';
 import type { Project } from '../core/project';
+import type { HeadCheck } from '../head/check';
+import type { HeadRig, HeadValues } from '../head/rig';
 import type { PreviewResult, ProductionResult } from './run';
 
-export interface WorkerRequest {
-  mode: 'preview' | 'production';
-  project: Project;
-}
+export type WorkerRequest =
+  | { mode: 'preview' | 'production'; project: Project }
+  | { mode: 'head'; rig: HeadRig; values: HeadValues; heightMm: number };
 
 export type WorkerReply =
   | { type: 'progress'; labelZh: string; fraction: number }
   | { type: 'preview'; result: PreviewResult }
   | { type: 'production'; result: ProductionResult }
+  | { type: 'head'; result: HeadCheck }
   | { type: 'error'; message: string };
 
 /**
@@ -17,7 +20,7 @@ export type WorkerReply =
  * so a late result can never overwrite newer edits.
  */
 export function startJob(request: WorkerRequest, onReply: (reply: WorkerReply) => void): () => void {
-  const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
+  const worker = createWorker();
   let active = true;
   const stop = (): void => {
     active = false;

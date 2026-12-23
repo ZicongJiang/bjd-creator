@@ -1,6 +1,6 @@
 # BJD Creator
 
-在浏览器里调整 BJD 头模、检查装配并导出 STL。目前完成了 T01–T03，只有几何测试件，还没有头模。
+在浏览器里调整 BJD 头模、检查装配并导出 STL。目前有两个几何测试件，以及本地头模的眉骨控制。头模文件只留在本机，不在仓库里。
 
 ## 运行
 
@@ -36,6 +36,18 @@ blender -b --factory-startup --disable-autoexec --python-exit-code 1 \
 ```
 
 目前只支持 T02 方块。退出码：0 成功，2 工程有误，3 模板缺失或版本不符，4 几何失败。
+
+## 头模控制区域
+
+`blender/head_regions.py` 给控制网格建立顶点组，并导出网页用的头模包（`.rig.json`）。用法见文件开头。在 Blender 里改过权重后，重新运行 `export` 即可。
+
+生成双击就能打开的单文件页面：
+
+```bash
+HEAD_RIG=assets/头模.rig.json npm run build:standalone
+```
+
+结果在 `dist-standalone/index.html`。页面里含有头模数据，不要公开。
 
 ## 目录
 
