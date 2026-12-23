@@ -110,8 +110,15 @@ export class Viewer {
     this.setExplode(this.explode);
   }
 
-  /** Show a head model of the given height, standing on z = 0. */
-  initHead(triangles: Uint32Array, lines: Uint32Array, heightMm: number): void {
+  /** Show a head model standing on z = 0. A second call swaps the mesh and keeps the camera. */
+  initHead(triangles: Uint32Array, lines: Uint32Array): void {
+    if (this.head) {
+      for (const old of [this.head.skin, this.head.lines]) {
+        old.removeFromParent();
+        old.geometry.dispose();
+        (old.material as MeshStandardMaterial | LineBasicMaterial).dispose();
+      }
+    }
     const skin = new Mesh(new BufferGeometry(), new MeshStandardMaterial({
       color: '#ffffff', vertexColors: true, roughness: 0.6, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2,
     }));
@@ -120,7 +127,6 @@ export class Viewer {
     net.geometry.setIndex(new BufferAttribute(lines, 1));
     this.head = { skin, lines: net };
     this.production.add(skin, net);
-    this.setHeadHeight(heightMm);
   }
 
   setHeadHeight(heightMm: number): void {

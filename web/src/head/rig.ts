@@ -27,10 +27,24 @@ export interface RegionControl {
 export const RANGE_MM = 2;
 
 export const HEAD_CONTROLS: RegionControl[] = [
-  { id: 'browUp', region: 'brow_ridge', direction: 'up', labelZh: '上下', hintZh: '正值向上' },
-  { id: 'browOut', region: 'brow_ridge', direction: 'out', labelZh: '左右', hintZh: '正值向外' },
+  { id: 'browUp', region: 'brow_ridge', direction: 'up', labelZh: '高低', hintZh: '正值向上' },
+  { id: 'browOut', region: 'brow_ridge', direction: 'out', labelZh: '内外', hintZh: '正值向外' },
   { id: 'browForward', region: 'brow_ridge', direction: 'forward', labelZh: '前后', hintZh: '正值向前' },
 ];
+
+/** The editing panel's categories. A region opens once HEAD_CONTROLS has sliders for it. */
+export const CATEGORIES: { nameZh: string; regions: { id: string; nameZh: string }[] }[] = [
+  { nameZh: '骨相', regions: [{ id: 'brow_ridge', nameZh: '眉骨' }, { id: 'cheekbone', nameZh: '颧骨' }, { id: 'jaw_angle', nameZh: '下颌角' }] },
+  { nameZh: '皮相', regions: [{ id: 'cheek_apple', nameZh: '苹果肌' }, { id: 'lower_cheek', nameZh: '下部面颊' }] },
+  { nameZh: '眼', regions: [{ id: 'inner_canthus', nameZh: '内眼角' }, { id: 'outer_canthus', nameZh: '外眼角' }] },
+  { nameZh: '鼻', regions: [{ id: 'nose_tip', nameZh: '鼻尖' }] },
+  { nameZh: '嘴', regions: [{ id: 'mouth_corner', nameZh: '嘴角' }] },
+  { nameZh: '耳', regions: [] },
+  { nameZh: '写实细节', regions: [] },
+  { nameZh: '参考图', regions: [] },
+];
+
+export const isOpenRegion = (id: string): boolean => HEAD_CONTROLS.some((c) => c.region === id);
 
 /** Displacement in millimetres, by control id and by the doll's own side. */
 export type HeadValues = Record<string, Record<Side, number>>;

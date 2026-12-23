@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { assetUrl, PUBLISHED_HEADS } from '../core/asset-url';
 import { ASSETS, createProject, parseProject, type AssetId, type Project } from '../core/project';
 import { parseRig, type HeadRig } from '../head/rig';
@@ -11,9 +11,25 @@ function embeddedRig(): HeadRig | null {
   return text ? parseRig(text) : null;
 }
 
+/** The list of other models lives at #models, so the plain address opens the default head. */
+function useModelsPage(): boolean {
+  const read = (): boolean => location.hash === '#models';
+  const [shown, setShown] = useState(read);
+  useEffect(() => {
+    const update = (): void => setShown(read());
+    addEventListener('hashchange', update);
+    return () => removeEventListener('hashchange', update);
+  }, []);
+  return shown;
+}
+
 export function App() {
   const [opened, setOpened] = useState<{ project: Project; key: number } | null>(null);
-  const [rig, setRig] = useState<HeadRig | null>(embeddedRig);
+  const [head, setHead] = useState<{ rig: HeadRig; key: number } | null>(() => {
+    const rig = embeddedRig();
+    return rig && { rig, key: 0 };
+  });
+  const showModels = useModelsPage();
   const [error, setError] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const rigInput = useRef<HTMLInputElement>(null);
@@ -34,10 +50,14 @@ export function App() {
     }
   };
 
+  const showRig = (rig: HeadRig): void => {
+    setHead((old) => ({ rig, key: (old?.key ?? 0) + 1 }));
+    setError(null);
+    location.hash = '';
+  };
   const openRig = async (read: () => Promise<string>): Promise<void> => {
     try {
-      setRig(parseRig(await read()));
-      setError(null);
+      showRig(parseRig(await read()));
     } catch (cause) {
       setError(`打开失败：${cause instanceof Error ? cause.message : String(cause)}`);
     }
@@ -49,6 +69,12 @@ export function App() {
     return response.text();
   });
 
+  const defaultHead = PUBLISHED_HEADS[0];
+  const loadDefault = !head && !showModels && defaultHead;
+  useEffect(() => {
+    if (loadDefault) void openPublished(loadDefault.path);
+  }, [loadDefault]);
+
   const importer = (
     <input
       ref={fileInput} type="file" accept=".json,application/json" hidden data-testid="import"
@@ -59,11 +85,25 @@ export function App() {
     <div className="alert" role="alert">{error}<button onClick={() => setError(null)}>关闭</button></div>
   );
 
-  if (rig) return <HeadBench rig={rig} onClose={() => setRig(null)} />;
+  // The head stays mounted behind the model list, so going there and back keeps the edits.
+  const bench = head && (
+    <div hidden={showModels}><HeadBench key={head.key} rig={head.rig} onOpenRig={showRig} /></div>
+  );
+  if (bench && !showModels) return bench;
+  if (loadDefault) {
+    return (
+      <main className="start">
+        {alert}
+        {error
+          ? <p><button onClick={() => void openPublished(loadDefault.path)}>重试</button> <a href="#models">其他模型和测试件</a></p>
+          : <p>正在载入{loadDefault.nameZh}头模…</p>}
+      </main>
+    );
+  }
   if (opened) {
     return (
       <>
-        {alert}{importer}
+        {bench}{alert}{importer}
         <Workbench
           key={opened.key} initial={opened.project}
           onNew={() => setOpened(null)} onImport={() => fileInput.current?.click()}
@@ -73,9 +113,12 @@ export function App() {
   }
   const entries = Object.entries(ASSETS) as [AssetId, (typeof ASSETS)[AssetId]][];
   return (
+    <>
+    {bench}
     <main className="start">
       {alert}{importer}
       <h1>BJD Creator</h1>
+      {head && <p><a href="#">返回{head.rig.nameZh}头模</a></p>}
       <p>在浏览器里编辑、检查和导出。文件只在本机处理，不会上传。</p>
       <h2>头模</h2>
       <input
@@ -112,5 +155,6 @@ export function App() {
       </div>
       <button onClick={() => fileInput.current?.click()}>导入已有工程</button>
     </main>
+    </>
   );
 }

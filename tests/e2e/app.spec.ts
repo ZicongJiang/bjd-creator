@@ -6,7 +6,7 @@ import { boundsOf, readBinaryStl } from '../../web/src/core/stl';
 const bytes = async (d: Download): Promise<Uint8Array> => new Uint8Array(readFileSync(await d.path()));
 
 async function openFixture(page: Page, id: string): Promise<void> {
-  await page.goto('./');
+  await page.goto('./#models');
   await page.getByTestId(`open-${id}`).click();
 }
 
