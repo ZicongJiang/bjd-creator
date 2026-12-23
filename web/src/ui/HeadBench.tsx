@@ -3,7 +3,7 @@ import { createProject, parseProject, productionKey, serializeProject, type Proj
 import { writeBinaryStl } from '../core/stl';
 import type { HeadCheck } from '../head/check';
 import { defaultRegions, RegionField, regionsError, type RegionSet } from '../head/field';
-import { MAX_RANGE, MIN_RANGE, moveEnd, setStraight, type RegionLines } from '../head/lines';
+import { MAX_HALF, MIN_HALF, moveEnd, setStraight, type ControlLines } from '../head/lines';
 import {
   CATEGORIES, deform, HEAD_CONTROLS, HeadModel, isOpenRegion, parseRig, pointAt, RANGE_MM, rigHeight, toCage, toLevel, writeObj,
   type Anchor, type HeadMesh, type HeadRig, type HeadValues, type Side, type Weights,
@@ -18,7 +18,7 @@ const SIDES: [Side, string][] = [['L', '左'], ['R', '右']];
 /** Subdivision steps of the preview. Export always uses EXPORT_LEVEL. */
 const PRECISIONS: [number, string][] = [[1, '低'], [2, '标准'], [3, '高']];
 const EXPORT_LEVEL = 2;
-const LINES = [['h', '横线', '#0b3d91'], ['v', '竖线', '#8a1c7c']] as const;
+const LINES = [['h', '横线', '#0b3d91', '横向'], ['v', '竖线', '#8a1c7c', '纵向']] as const;
 const SKIN = [0.66, 0.6, 0.54] as const;
 
 function headProject(model: HeadModel): Project {
@@ -53,7 +53,6 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
   const [region, setRegion] = useState(CATEGORIES[0]!.regions[0]);
   const [showCage, setShowCage] = useState(false);
   const [showLines, setShowLines] = useState(true);
-  const [showWeights, setShowWeights] = useState(false);
   const [showOriginal, setShowOriginal] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [check, setCheck] = useState<{ key: string; result: HeadCheck } | null>(null);
@@ -78,7 +77,7 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
     viewer.current?.setHeadHeight(heightMm);
   }, [heightMm]);
 
-  const colors = useMemo(() => skinColors(skin, showWeights ? weights : null), [skin, weights, showWeights]);
+  const colors = useMemo(() => skinColors(skin, showLines ? weights : null), [skin, weights, showLines]);
   const positions = useMemo(
     () => deform(skin, showOriginal ? {} : values, heightMm / unitHeight, weights),
     [skin, values, heightMm, unitHeight, weights, showOriginal],
@@ -133,8 +132,8 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
       controls: { ...p.controls, ...(p.symmetry ? { [`${id}_L`]: value, [`${id}_R`]: value } : { [`${id}_${side}`]: value }) },
     }));
   };
-  const mirrored = (lines: RegionLines): RegionLines => ({ ...lines, center: model.mirrorAnchor(lines.center) });
-  const setLines = (id: string, side: Side, action: string, change: (lines: RegionLines) => RegionLines): void => {
+  const mirrored = (lines: ControlLines): ControlLines => ({ ...lines, center: model.mirrorAnchor(lines.center) });
+  const setLines = (id: string, side: Side, action: string, change: (lines: ControlLines) => ControlLines): void => {
     lastSide.current = side;
     edit(`${id}:${action}`, (p) => {
       const old = p.rig!.regions!;
@@ -190,12 +189,14 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
       }
       const loaded = parseProject(text);
       if (loaded.rig?.id !== rig.id) throw new Error('这个工程不属于当前头模');
-      const saved = loaded.rig.regions;
+      // Files from before the distribution sliders shaped their weights differently.
+      const old = Object.values(loaded.rig.regions ?? {}).some(({ h, v }) => h.half === undefined || v.half === undefined);
+      const saved = old ? undefined : loaded.rig.regions;
       const problem = saved && regionsError(saved, model);
       if (problem) throw new Error(problem);
       edit('import', () => ({ ...loaded, rig: { ...loaded.rig!, regions: saved ?? initial.rig!.regions! } }));
       commit();
-      setMessage(saved ? null : '这个工程保存于控制线功能之前。滑块数值已恢复，但权重分布不同，外形会有变化。');
+      setMessage(saved ? null : '这个工程来自旧版本。滑块数值已恢复，控制线用默认值，外形会有变化。');
     } catch (cause) {
       setMessage(`导入失败：${cause instanceof Error ? cause.message : String(cause)}`);
     }
@@ -269,32 +270,33 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
               </div>
             );
           }))}
-          {open && sides.map(([side, name]) => {
-            const id = `range_${side}`;
-            const percent = Math.round(regions[`${open.id}_${side}`]!.range * 100);
-            const setRange = (value: number): void => setLines(open.id, side, 'range', (lines) => ({ ...lines, range: value / 100 }));
+          {open && sides.map(([side, name]) => LINES.map(([which, , , title]) => {
+            const id = `half_${which}_${side}`;
+            const { half } = regions[`${open.id}_${side}`]![which];
+            const setHalf = (value: number): void =>
+              setLines(open.id, side, `half-${which}`, (lines) => ({ ...lines, [which]: { ...lines[which], half: value } }));
+            const hint = `权重降到一半的位置，占${title}控制线的比例。越大越饱满，越小越集中`;
             return (
               <div className="control" key={id}>
-                <label htmlFor={id}>影响范围{name}</label>
-                <input id={id} type="range" min={MIN_RANGE * 100} max={MAX_RANGE * 100} step={1} value={percent}
-                  onChange={(e) => setRange(+e.target.value)} onPointerUp={commit} onKeyUp={commit} onBlur={commit}
-                  onDoubleClick={() => { setRange(100); commit(); }} />
-                <output data-testid={id}>{percent}%</output>
+                <label htmlFor={id} title={hint}>{title}分布{name}</label>
+                <input id={id} type="range" min={MIN_HALF} max={MAX_HALF} step={0.01} value={half} title={hint}
+                  onChange={(e) => setHalf(+e.target.value)} onPointerUp={commit} onKeyUp={commit} onBlur={commit}
+                  onDoubleClick={() => { setHalf(rig.regions[open.id]![which].half); commit(); }} />
+                <output data-testid={id}>{Math.round(half * 100)}%</output>
               </div>
             );
-          })}
+          }))}
           {open && (
             <>
-              <p className="muted">单位 mm，向上、向外、向前为正。双击滑块复位。{!project.symmetry && '左右以娃自身为准，正面看时左侧在画面右边。'}</p>
+              <p className="muted">位移单位 mm，向上、向外、向前为正。分布越大越饱满，越小越集中。双击滑块复位。{!project.symmetry && '左右以娃自身为准，正面看时左侧在画面右边。'}</p>
               <div className="row">
-                <label><input type="checkbox" checked={showLines} onChange={(e) => setShowLines(e.target.checked)} /> 控制线</label>
-                <label><input type="checkbox" checked={showWeights} onChange={(e) => setShowWeights(e.target.checked)} /> 热力图</label>
+                <label><input type="checkbox" checked={showLines} onChange={(e) => setShowLines(e.target.checked)} /> 控制线和热力图</label>
                 <label><input type="checkbox" checked={showOriginal} onChange={(e) => setShowOriginal(e.target.checked)} /> 显示原始</label>
               </div>
-              {showWeights && <div className="legend" style={{ background: `linear-gradient(90deg, ${HEAT.map((c) => `rgb(${c.map((x) => Math.round(x * 255)).join()})`).join()})` }}><span>权重 0</span><span>1</span></div>}
               {showLines && (
                 <>
-                  <p className="muted">在模型上拖动圆点：中心点改位置，端点改长度和方向。靠近眼眶边缘的权重会自动降到 0。</p>
+                  <div className="legend" style={{ background: `linear-gradient(90deg, ${HEAT.map((c) => `rgb(${c.map(toScreen).join()})`).join()})` }}><span>权重 0</span><span>1</span></div>
+                  <p className="muted">拖动中心点改位置，拖动端点改长度和方向。</p>
                   <div className="row">
                     {sides.map(([side, name]) => LINES.map(([which, title]) => (
                       <label key={side + which}>
@@ -302,10 +304,6 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
                           onChange={(e) => { setLines(open.id, side, 'straight', (lines) => setStraight(lines, which, e.target.checked)); commit(); }} /> {title}{name}保持直线
                       </label>
                     )))}
-                    <button onClick={() => {
-                      for (const [side] of sides) setLines(open.id, side, 'default', () => initial.rig!.regions![`${open.id}_${side}`]!);
-                      commit();
-                    }}>恢复默认控制线</button>
                   </div>
                 </>
               )}
@@ -371,9 +369,9 @@ function cageLines(cage: HeadMesh, skin: HeadMesh): Uint32Array {
   return Uint32Array.from(sides.flatMap(([f, k]) => [skin.quads[f * 4 + k]!, skin.quads[f * 4 + ((k + 1) % 4)]!]));
 }
 
-/** Heat map colours from weight 0 to 1. */
-const HEAT = [[0.1, 0.3, 0.9], [0.1, 0.75, 0.75], [0.95, 0.85, 0.15], [0.95, 0.5, 0.1], [0.85, 0.08, 0.05]] as const;
-const toLinear = (c: number): number => ((c + 0.055) / 1.055) ** 2.4;
+/** Heat map colours for weight 0, 0.5 and 1, as linear light. */
+const HEAT = [[0.1, 0.35, 0.8], [0.9, 0.75, 0.05], [0.9, 0.05, 0.05]] as const;
+const toScreen = (c: number): number => Math.round(255 * (1.055 * c ** (1 / 2.4) - 0.055));
 
 /** Plain skin, or a heat map of the weights that move it. Skin without weight keeps its colour. */
 function skinColors(mesh: HeadMesh, weights: Weights | null): Float32Array {
@@ -385,10 +383,10 @@ function skinColors(mesh: HeadMesh, weights: Weights | null): Float32Array {
     const w = Math.min(1, groups.reduce((sum, g) => sum + g[v]!, 0));
     const i = Math.min(HEAT.length - 2, Math.floor(w * (HEAT.length - 1)));
     const t = w * (HEAT.length - 1) - i;
-    // The lowest tenth fades into the skin colour.
-    const mix = Math.min(1, w * 10);
+    // Low weights fade into the skin colour.
+    const mix = Math.min(1, w * 8);
     for (let k = 0; k < 3; k++) {
-      const hot = toLinear(HEAT[i]![k]! * (1 - t) + HEAT[i + 1]![k]! * t);
+      const hot = HEAT[i]![k]! * (1 - t) + HEAT[i + 1]![k]! * t;
       out[v * 3 + k] = SKIN[k]! * (1 - mix) + hot * mix;
     }
   }

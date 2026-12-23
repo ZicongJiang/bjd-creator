@@ -4,7 +4,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { createProject, parseProject, productionKey, serializeProject } from '../web/src/core/project';
 import { checkHead, type HeadCheck } from '../web/src/head/check';
 import { defaultRegions, RegionField, regionsError, type RegionSet } from '../web/src/head/field';
-import { linePoint, moveEnd, setStraight, weightField, type RegionLines } from '../web/src/head/lines';
+import { linePoint, moveEnd, setStraight, weightField, type ControlLines } from '../web/src/head/lines';
 import { deform, HEAD_CONTROLS, HeadModel, parseRig, pointAt, RigError, toCage, toLevel, writeObj, zeroValues, type HeadRig, type HeadValues } from '../web/src/head/rig';
 import { blockRig } from './head-helper';
 
@@ -18,7 +18,7 @@ const set = (id: string, L: number, R = L): HeadValues => ({ ...zeroValues(), [i
 
 const checkDefault = (rig: HeadRig, values: HeadValues): HeadCheck => checkHead(m, rig, defaultRegions(new HeadModel(rig)), values, 80);
 
-const both = (regions: RegionSet, change: (lines: RegionLines) => RegionLines): RegionSet =>
+const both = (regions: RegionSet, change: (lines: ControlLines) => ControlLines): RegionSet =>
   Object.fromEntries(Object.entries(regions).map(([k, lines]) => [k, change(lines)]));
 
 /** Checks that hold for any rig, synthetic or real. */
@@ -77,20 +77,24 @@ function behaves(load: () => HeadRig): void {
     }
   });
 
-  it('keeps the crossing at full weight and grows the area with the range', () => {
-    let last = 0;
-    for (const range of [0.5, 0.8, 1, 1.25, 1.5]) {
-      const scaled = both(regions, (lines) => ({ ...lines, range }));
-      expect(weightAt(scaled, 'L', scaled.brow_ridge_L!.center)).toBeGreaterThan(0.999);
-      const { moving, groups } = field.weights(scaled, 2);
-      expect(moving.length).toBeGreaterThan(last);
-      last = moving.length;
-      for (const v of moving) expect(groups.brow_ridge_L![v]! + groups.brow_ridge_R![v]!).toBeLessThanOrEqual(1 + 1e-9);
+  it('spreads weight along one line without moving the border or the crossing', () => {
+    const total = (set: RegionSet): number => field.weights(set, 2).groups.brow_ridge_L!.reduce((a, b) => a + b);
+    for (const which of ['h', 'v'] as const) {
+      let last = 0;
+      for (const half of [0.25, 0.5, 0.75, 0.9]) {
+        const changed = both(regions, (lines) => ({ ...lines, [which]: { ...lines[which], half } }));
+        expect(weightAt(changed, 'L', changed.brow_ridge_L!.center)).toBeGreaterThan(0.99);
+        const end = field.trace(changed.brow_ridge_L!, 'L', which, 8).at(-1);
+        // The block's mesh is too coarse to resolve the steepest drop at 0.9.
+        if (end && half < 0.9) expect(weightAt(changed, 'L', end)).toBeLessThan(0.05);
+        expect(total(changed)).toBeGreaterThan(last);
+        last = total(changed);
+      }
     }
   });
 
   it('never moves locked vertices, wherever the lines go', () => {
-    const wide = both(regions, (lines) => ({ ...lines, range: 1.5 }));
+    const wide = both(regions, (lines) => ({ ...lines, v: { ends: [[0, -0.3], [0, 0.3]], straight: true, half: 0.9 } }));
     const { groups } = field.weights(wide, 0);
     expect(model.rig.locked.length).toBeGreaterThan(0);
     for (const v of model.rig.locked) expect(groups.brow_ridge_L![v]! + groups.brow_ridge_R![v]!).toBe(0);
@@ -117,7 +121,7 @@ function behaves(load: () => HeadRig): void {
   });
 
   it('reads back the offset of a line end from its place on the surface', () => {
-    const lines = { ...regions.brow_ridge_R!, range: 0.8 };
+    const lines = regions.brow_ridge_R!;
     const end = field.trace(lines, 'R', 'h', 4)[0]!;
     const [x, y] = field.offset(lines, 'R', end)!;
     expect(Math.hypot(x - lines.h.ends[0][0], y - lines.h.ends[0][1])).toBeLessThan(0.002);
@@ -128,31 +132,35 @@ function behaves(load: () => HeadRig): void {
     expect(regionsError({ brow_ridge_L: regions.brow_ridge_L! }, model)).not.toBeNull();
     expect(regionsError(both(regions, (l) => ({ ...l, center: [1e6, 0, 0] })), model)).not.toBeNull();
     expect(regionsError(both(regions, (l) => ({ ...l, v: l.h })), model)).not.toBeNull();
+    expect(regionsError(both(regions, (l) => ({ ...l, h: { ...l.h, half: 1 } })), model)).not.toBeNull();
   });
 }
 
 describe('control lines', () => {
-  const lines: RegionLines = {
-    center: [0, 0.5, 0.5], range: 1,
-    h: { ends: [[-0.15, 0], [0.17, -0.05]], straight: false },
-    v: { ends: [[0, -0.07], [0, 0.12]], straight: true },
+  const lines: ControlLines = {
+    center: [0, 0.5, 0.5],
+    h: { ends: [[-0.15, 0], [0.17, -0.05]], straight: false, half: 0.8 },
+    v: { ends: [[0, -0.07], [0, 0.12]], straight: true, half: 0.4 },
   };
 
   it('fall from 1 to 0 along each line, straight or curved', () => {
-    const weight = weightField(lines, 1);
+    const weight = weightField(lines);
     for (const which of ['h', 'v'] as const) {
       for (const sign of [-1, 1]) {
         let last = 1;
         for (let s = 0; s <= 1.0001; s += 0.05) {
           const w = weight(...linePoint(lines[which], sign * s));
           expect(w).toBeLessThanOrEqual(last + 1e-9);
-          expect(last - w).toBeLessThan(0.15);
+          expect(last - w).toBeLessThan(0.25);
           last = w;
         }
         expect(last).toBeLessThan(1e-6);
       }
     }
     expect(weight(0.4, 0.4)).toBe(0);
+    // The two directions have their own distribution.
+    expect(weight(...linePoint(lines.h, 0.8))).toBeCloseTo(0.5, 9);
+    expect(weight(...linePoint(lines.v, -0.4))).toBeCloseTo(0.5, 9);
   });
 
   it('pass through both ends of a curve', () => {
@@ -177,7 +185,7 @@ describe('control lines', () => {
 });
 
 describe('head rig, synthetic block', () => {
-  behaves(() => blockRig());
+  behaves(() => blockRig(12));
 
   it('blocks a brow pushed through the back wall', () => {
     expect(checkDefault(blockRig(), set('browForward', 2)).ok).toBe(true);
@@ -210,7 +218,7 @@ describe('head rig, synthetic block', () => {
     project.controls.browUp_L = 0.4;
     expect(parseProject(serializeProject(project))).toEqual(project);
     expect(productionKey({ ...project, rig: { ...project.rig, heightMm: 70 } })).not.toBe(productionKey(project));
-    const wider = both(regions, (l) => ({ ...l, range: 1.2 }));
+    const wider = both(regions, (l) => ({ ...l, h: { ...l.h, half: 0.7 } }));
     expect(productionKey({ ...project, rig: { ...project.rig, regions: wider } })).not.toBe(productionKey(project));
     expect(() => parseProject(serializeProject(createProject('LOCAL-HEAD')))).toThrow('头模信息');
   });

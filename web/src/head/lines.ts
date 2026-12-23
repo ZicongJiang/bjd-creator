@@ -7,6 +7,8 @@ export interface ControlLine {
   ends: [Point, Point];
   /** Keep both ends on one straight line while editing. */
   straight: boolean;
+  /** Where along each arm the weight has dropped to one half, from 0 (center) to 1 (end). */
+  half: number;
 }
 
 /** Two crossing control lines that define where a region's weights reach. */
@@ -18,17 +20,10 @@ export interface ControlLines {
   v: ControlLine;
 }
 
-/** Control lines of one side as edited, with the overall reach factor. */
-export interface RegionLines extends ControlLines {
-  range: number;
-}
-
 export const MIN_ARM = 0.03;
-export const MAX_ARM = 0.22;
-export const MIN_RANGE = 0.5;
-export const MAX_RANGE = 1.5;
-/** Part of an arm around the center that keeps weight 1, whatever the range. */
-export const CORE = 0.15;
+export const MAX_ARM = 0.32;
+export const MIN_HALF = 0.2;
+export const MAX_HALF = 0.9;
 
 const dot = (a: Point, b: Point): number => a[0] * b[0] + a[1] * b[1];
 const cross = (a: Point, b: Point): number => a[0] * b[1] - a[1] * b[0];
@@ -74,17 +69,19 @@ const smootherstep = (x: number): number => {
 
 /**
  * Weight at a surface offset from the center. The offset is written as one step
- * along each line, x = H(s) + V(t). r = hypot(s, t) is 0 at the center and 1 at
- * the four ends, and the weight falls smoothly from 1 to 0 over r.
+ * along each line, x = H(s) + V(t). Each step is bent by its own power so that
+ * the weight is one half at that line's `half`: r = hypot(|s|^p, |t|^q), with
+ * half^p = 0.5. r is 0 at the center and 1 at the four ends, and the weight
+ * falls smoothly from 1 to 0 over r.
  */
-export function weightField(lines: ControlLines, range: number): (x: number, y: number) => number {
+export function weightField(lines: ControlLines): (x: number, y: number) => number {
   const h = arms(lines.h);
   const v = arms(lines.v);
   const det0 = cross(h.t, v.t);
   const reach = 1.1 * (Math.max(...lines.h.ends.map((e) => Math.hypot(...e))) + Math.max(...lines.v.ends.map((e) => Math.hypot(...e))));
-  const core = CORE / range;
-  return (px, py) => {
-    const x: Point = [px / range, py / range];
+  const powerH = Math.log(0.5) / Math.log(lines.h.half);
+  const powerV = Math.log(0.5) / Math.log(lines.v.half);
+  return (...x) => {
     if (Math.hypot(...x) > reach) return 0;
     let a = cross(x, v.t) / det0;
     let b = cross(h.t, x) / det0;
@@ -96,8 +93,8 @@ export function weightField(lines: ControlLines, range: number): (x: number, y: 
         a * h.t[1] + p * a * a * h.n[1] + b * v.t[1] + q * b * b * v.n[1] - x[1],
       ];
       if (Math.abs(e[0]) + Math.abs(e[1]) < 1e-10) {
-        const r = Math.hypot(a / h.length[a < 0 ? 0 : 1]!, b / v.length[b < 0 ? 0 : 1]!);
-        return 1 - smootherstep((r - core) / (1 - core));
+        const r = Math.hypot((Math.abs(a) / h.length[a < 0 ? 0 : 1]!) ** powerH, (Math.abs(b) / v.length[b < 0 ? 0 : 1]!) ** powerV);
+        return 1 - smootherstep(r);
       }
       const da: Point = [h.t[0] + 2 * p * a * h.n[0], h.t[1] + 2 * p * a * h.n[1]];
       const db: Point = [v.t[0] + 2 * q * b * v.n[0], v.t[1] + 2 * q * b * v.n[1]];
@@ -115,7 +112,8 @@ export function linesError(value: unknown, quadCount: number): string | null {
   const lines = value as ControlLines | undefined;
   const isPoint = (p: unknown): boolean => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite);
   const isLine = (l: ControlLine | undefined): boolean =>
-    Array.isArray(l?.ends) && l.ends.length === 2 && l.ends.every(isPoint) && typeof l.straight === 'boolean';
+    Array.isArray(l?.ends) && l.ends.length === 2 && l.ends.every(isPoint) && typeof l.straight === 'boolean'
+    && l.half >= MIN_HALF && l.half <= MAX_HALF;
   if (!lines || !isLine(lines.h) || !isLine(lines.v)) return '缺少控制线';
   const c = lines.center;
   if (!Array.isArray(c) || c.length !== 3 || !Number.isInteger(c[0]) || c[0] < 0 || c[0] >= quadCount
@@ -146,7 +144,7 @@ const withLength = (p: Point, length: number): Point => {
 };
 
 /** Move one end. A straight line turns as a whole. Returns the old lines if the result would be invalid. */
-export function moveEnd(lines: RegionLines, which: 'h' | 'v', index: 0 | 1, to: Point): RegionLines {
+export function moveEnd(lines: ControlLines, which: 'h' | 'v', index: 0 | 1, to: Point): ControlLines {
   const end = withLength(to, Math.min(MAX_ARM, Math.max(MIN_ARM, Math.hypot(...to))));
   const line = lines[which];
   const other = line.straight ? withLength([-end[0], -end[1]], Math.hypot(...line.ends[1 - index]!)) : line.ends[1 - index]!;
@@ -154,11 +152,11 @@ export function moveEnd(lines: RegionLines, which: 'h' | 'v', index: 0 | 1, to: 
   return linesError(next, Infinity) ? lines : next;
 }
 
-export function setStraight(lines: RegionLines, which: 'h' | 'v', straight: boolean): RegionLines {
+export function setStraight(lines: ControlLines, which: 'h' | 'v', straight: boolean): ControlLines {
   const line = lines[which];
   if (!straight) return { ...lines, [which]: { ...line, straight } };
   const t = tangent(line);
   const ends = line.ends.map((e, i) => withLength(i === 0 ? [-t[0], -t[1]] : t, Math.hypot(...e)));
-  const next = { ...lines, [which]: { ends, straight } };
+  const next = { ...lines, [which]: { ...line, ends, straight } };
   return linesError(next, Infinity) ? lines : next;
 }

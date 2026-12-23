@@ -38,8 +38,8 @@ export function blockRig(n = 6): HeadRig {
     regions: {
       brow_ridge: {
         center: [front, 0.25, 0.5],
-        h: { ends: [[-0.18, 0], [0.18, -0.03]], straight: false },
-        v: { ends: [[0, -0.15], [0, 0.18]], straight: true },
+        h: { ends: [[-0.18, 0], [0.18, -0.03]], straight: false, half: 0.6 },
+        v: { ends: [[0, -0.15], [0, 0.18]], straight: true, half: 0.5 },
       },
     },
   };

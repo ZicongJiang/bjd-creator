@@ -1,13 +1,13 @@
-import { linePoint, linesError, MAX_ARM, MAX_RANGE, MIN_RANGE, weightField, type Point, type RegionLines } from './lines';
+import { linePoint, linesError, MAX_ARM, weightField, type ControlLines, type Point } from './lines';
 import { cornerWeights, HeadModel, inTriangle, toCage, toLevel, type Anchor, type HeadMesh, type Side, type Weights } from './rig';
 
 /** Weights are computed on this subdivision level. Other levels take their values from it. */
 const LEVEL = 2;
 /** Surface distance a chart covers, in cage units. */
-const REACH = MAX_ARM * MAX_RANGE * 1.1;
+const REACH = MAX_ARM * 1.1;
 const CELL = 0.012;
 
-export type RegionSet = Record<string, RegionLines>;
+export type RegionSet = Record<string, ControlLines>;
 
 type Vec = [number, number, number];
 const dot3 = (a: Vec, b: Vec): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -318,12 +318,12 @@ export class RegionField {
   }
 
   /** The same lines seen on the left side, where every chart is computed. */
-  private toLeft(lines: RegionLines, side: Side): RegionLines {
+  private toLeft(lines: ControlLines, side: Side): ControlLines {
     return side === 'L' ? lines : { ...lines, center: this.model.mirrorAnchor(lines.center) };
   }
 
-  /** Offset of a surface point from the center, before the range factor. Null if it is out of reach. */
-  offset(lines: RegionLines, side: Side, at: Anchor): Point | null {
+  /** Offset of a surface point from the center. Null if it is out of reach. */
+  offset(lines: ControlLines, side: Side, at: Anchor): Point | null {
     const left = this.toLeft(lines, side);
     const chart = this.chart(left.center);
     const [quad, u, v] = toLevel(side === 'L' ? at : this.model.mirrorAnchor(at), LEVEL);
@@ -333,17 +333,16 @@ export class RegionField {
       out[0] += w * chart.x[vertex]!;
       out[1] += w * chart.y[vertex]!;
     });
-    return Number.isFinite(out[0]) ? [out[0] / lines.range, out[1] / lines.range] : null;
+    return Number.isFinite(out[0]) ? out : null;
   }
 
   /** Points along one line on the surface, with gaps where it crosses an opening. */
-  trace(lines: RegionLines, side: Side, which: 'h' | 'v', steps: number): (Anchor | null)[] {
+  trace(lines: ControlLines, side: Side, which: 'h' | 'v', steps: number): (Anchor | null)[] {
     const left = this.toLeft(lines, side);
     const chart = this.chart(left.center);
     return Array.from({ length: steps * 2 + 1 }, (_, i) => {
       if (i === steps) return lines.center;
-      const [x, y] = linePoint(lines[which], i / steps - 1);
-      const at = this.locate(chart, [x * lines.range, y * lines.range]);
+      const at = this.locate(chart, linePoint(lines[which], i / steps - 1));
       return at && side === 'R' ? this.model.mirrorAnchor(at) : at;
     });
   }
@@ -354,12 +353,12 @@ export class RegionField {
     return [0, 1, 2, 3].every((k) => this.guard[this.mesh.quads[quad * 4 + k]!]! > 0.98);
   }
 
-  private field(lines: RegionLines): Float64Array {
-    const key = JSON.stringify([lines.center, lines.h.ends, lines.v.ends, lines.range]);
+  private field(lines: ControlLines): Float64Array {
+    const key = JSON.stringify([lines.center, lines.h.ends, lines.h.half, lines.v.ends, lines.v.half]);
     const cached = this.fields.find((f) => f.key === key);
     if (cached) return cached.field;
     const chart = this.chart(lines.center);
-    const weight = weightField(lines, lines.range);
+    const weight = weightField(lines);
     const field = new Float64Array(this.mesh.count);
     for (const v of chart.vertices) field[v] = weight(chart.x[v]!, chart.y[v]!) * this.guard[v]!;
     this.fields = [{ key, field }, ...this.fields].slice(0, 4);
@@ -397,8 +396,8 @@ export class RegionField {
 /** The package's own lines on both sides. */
 export function defaultRegions(model: HeadModel): RegionSet {
   return Object.fromEntries(Object.entries(model.rig.regions).flatMap(([name, lines]) => [
-    [`${name}_L`, { ...lines, range: 1 }],
-    [`${name}_R`, { ...lines, center: model.mirrorAnchor(lines.center), range: 1 }],
+    [`${name}_L`, lines],
+    [`${name}_R`, { ...lines, center: model.mirrorAnchor(lines.center) }],
   ]));
 }
 
@@ -409,7 +408,6 @@ export function regionsError(regions: RegionSet, { rig }: HeadModel): string | n
   for (const lines of Object.values(regions)) {
     const problem = linesError(lines, rig.quads.length / 4);
     if (problem) return `控制线${problem}`;
-    if (!(lines.range >= MIN_RANGE && lines.range <= MAX_RANGE)) return '影响范围超出限制';
   }
   return null;
 }

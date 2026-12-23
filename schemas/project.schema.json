@@ -13,18 +13,19 @@
       "required": ["ends", "straight"],
       "properties": {
         "ends": { "type": "array", "items": { "$ref": "#/definitions/point" }, "minItems": 2, "maxItems": 2 },
-        "straight": { "type": "boolean" }
+        "straight": { "type": "boolean" },
+        "half": { "description": "Where along each arm the weight is one half. Missing in files saved before the distribution sliders.", "type": "number", "minimum": 0.2, "maximum": 0.9 }
       }
     },
     "regionLines": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["center", "h", "v", "range"],
+      "required": ["center", "h", "v"],
       "properties": {
         "center": { "description": "Cage quad, then position along its first and last side.", "type": "array", "items": { "type": "number", "minimum": 0 }, "minItems": 3, "maxItems": 3 },
         "h": { "$ref": "#/definitions/line" },
         "v": { "$ref": "#/definitions/line" },
-        "range": { "type": "number", "minimum": 0.5, "maximum": 1.5 }
+        "range": { "description": "Only in files saved before the distribution sliders. No longer used.", "type": "number" }
       }
     }
   },
