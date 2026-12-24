@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { createProject, parseProject, productionKey, serializeProject, type Project } from '../core/project';
 import { writeBinaryStl } from '../core/stl';
 import type { HeadCheck } from '../head/check';
@@ -245,12 +245,17 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
     const { name, positions: p, faces } = fineParts()[index]!;
     download(`${name}.stl`, writeBinaryStl({ positions: p, indices: faces }, name), 'model/stl');
   };
-  const exportCage = (): void => {
+  /** One file per part. Both stay in assembled position, so they line up when opened together. */
+  const exportObj = (index: number): void => {
+    const part = fineParts()[index]!;
+    download(`${part.name}.obj`, writeObj([part], 3), 'text/plain');
+  };
+  const exportCage = (index: number): void => {
     const back = model.cap?.mesh(0);
-    download(`${rig.id}_cage.obj`, writeObj([
-      { name: `${rig.id}_face_cage`, positions: deform(cage, values, scale, field.weights(regions, 0)), faces: cage.quads },
-      ...(back ? [{ name: `${rig.id}_cap_cage`, positions: scaled(back, scale), faces: back.quads }] : []),
-    ], 4), 'text/plain');
+    const part = index === 1 && back
+      ? { name: `${rig.id}_cap_cage`, positions: scaled(back, scale), faces: back.quads }
+      : { name: `${rig.id}_face_cage`, positions: deform(cage, values, scale, field.weights(regions, 0)), faces: cage.quads };
+    download(`${part.name}.obj`, writeObj([part], 4), 'text/plain');
   };
 
   const sound = current !== null && current.crossings === 0 && current.folded === 0 && current.interfaceMm < FLAT_MM;
@@ -401,12 +406,15 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
 
           <h2>导出</h2>
           <div className="row">
-            <button className="primary" disabled={!current?.ok} onClick={() => download(`${rig.id}_fine.obj`, writeObj(fineParts(), 3), 'text/plain')}>精细 OBJ</button>
-            <button disabled={!current?.ok} onClick={() => exportStl(0)}>面壳 STL</button>
-            {cap && <button disabled={!current?.ok} onClick={() => exportStl(1)}>后盖 STL</button>}
-            <button onClick={exportCage}>控制网格 OBJ</button>
+            {(cap ? ['面壳', '后盖'] : ['面壳']).map((part, i) => (
+              <Fragment key={part}>
+                <button className="primary" disabled={!current?.ok} onClick={() => exportObj(i)}>{part} OBJ</button>
+                <button disabled={!current?.ok} onClick={() => exportStl(i)}>{part} STL</button>
+                <button onClick={() => exportCage(i)}>{part}控制网格</button>
+              </Fragment>
+            ))}
           </div>
-          <p className="muted">精细模型由控制网格细分得到，固定用“标准”精度。细分会把接缝以外的硬边变圆。面壳和后盖的配合面完全贴合，没有留打印间隙，暂时不能用于试装。{rig.interface && (magnets.enabled ? '精细 OBJ 和 STL 带磁铁孔，控制网格不带。' : '当前导出不带磁铁孔。')}</p>
+          <p className="muted">面壳和后盖各存一个文件，同时打开时位置对齐。OBJ 和 STL 由控制网格细分得到，固定用“标准”精度。细分会把接缝以外的硬边变圆。面壳和后盖的配合面完全贴合，没有留打印间隙，暂时不能用于试装。{rig.interface && (magnets.enabled ? 'OBJ 和 STL 带磁铁孔，控制网格不带。' : '当前导出不带磁铁孔。')}</p>
           <p><a href="#models">其他模型和测试件</a></p>
         </details>
       </aside>

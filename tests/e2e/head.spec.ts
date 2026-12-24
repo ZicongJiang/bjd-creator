@@ -195,7 +195,13 @@ test('face and cap open together, stretch as one head and come apart', async ({ 
   const size = (k: number): number => Math.max(...boxes.map((b) => b.max[k]!)) - Math.min(...boxes.map((b) => b.min[k]!));
   expect(size(2)).toBeCloseTo(await mm('length'), 0);
   expect(size(1)).toBeCloseTo(await mm('depth'), 0);
-  expect((await save('精细 OBJ')).toString().match(/^o /gm)).toHaveLength(2);
+  // Each part is a file of its own: one object, with faces that only use its own points.
+  for (const [name, object] of [['面壳 OBJ', 'face'], ['后盖 OBJ', 'cap'], ['后盖控制网格', 'cap_cage']] as const) {
+    const lines = (await save(name)).toString().split('\n');
+    expect(lines.filter((l) => l.startsWith('o '))).toEqual([expect.stringMatching(new RegExp(`_${object}$`))]);
+    const used = lines.filter((l) => l.startsWith('f ')).flatMap((l) => l.slice(2).split(' ').map(Number));
+    expect(used.reduce((a, b) => Math.max(a, b), 0)).toBe(lines.filter((l) => l.startsWith('v ')).length);
+  }
 
   const project = await save('保存');
   await page.getByRole('button', { name: '重置' }).click();
