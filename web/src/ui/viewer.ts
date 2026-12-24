@@ -1,6 +1,6 @@
 import {
-  AmbientLight, BufferAttribute, BufferGeometry, Color, DirectionalLight, DoubleSide, Group, LineBasicMaterial, LineSegments, Mesh,
-  MeshStandardMaterial, OrthographicCamera, Plane, Raycaster, Scene, SphereGeometry, Vector2, Vector3, WebGLRenderer,
+  AlwaysStencilFunc, AmbientLight, BackSide, BufferAttribute, BufferGeometry, Color, DecrementWrapStencilOp, DirectionalLight, DoubleSide, FrontSide, Group, IncrementWrapStencilOp, LineBasicMaterial, LineSegments, Mesh,
+  MeshBasicMaterial, MeshStandardMaterial, NotEqualStencilFunc, OrthographicCamera, Plane, PlaneGeometry, Raycaster, ReplaceStencilOp, Scene, SphereGeometry, Vector2, Vector3, WebGLRenderer,
 } from 'three';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
@@ -8,7 +8,7 @@ import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeome
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { TriMesh } from '../core/stl';
 import { inTriangle, type Anchor, type HeadMesh } from '../head/rig';
-import type { PartMesh } from '../head/magnets';
+import type { Frame, PartMesh } from '../head/build-structure';
 import type { PartMeshes } from '../production/run';
 import type { Project } from '../core/project';
 
@@ -35,7 +35,7 @@ export interface Handle {
 
 /** Shows parts in millimetres. Display state never feeds back into geometry. */
 export class Viewer {
-  private readonly renderer = new WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+  private readonly renderer = new WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, stencil: true });
   private readonly scene = new Scene();
   private readonly camera = new OrthographicCamera(-60, 60, 60, -60, -1000, 2000);
   private readonly controls: OrbitControls;
@@ -51,8 +51,10 @@ export class Viewer {
   /** Face shell with everything drawn on it, and the cap. Each moves as one when exploded. */
   private readonly face = new Group();
   private head: { face: Skin; cap: Skin | null } | null = null;
-  /** Finished parts with magnet holes. While shown, they stand in for the smooth skins. */
+  /** Finished hollow parts. While shown, they stand in for the smooth skins. */
   private cut: Mesh[] = [];
+  private section = false;
+  private sheet: Mesh<PlaneGeometry, MeshBasicMaterial> | null = null;
   private headHeight = 80;
   private headExplode = 0;
   private readonly strips: LineSegments2[] = [];
@@ -168,8 +170,8 @@ export class Viewer {
     this.render();
   }
 
-  /** Show parts with real holes, or null for the uncut head. The skins stay for picking. */
-  setCut(parts: { face: PartMesh; cap: PartMesh } | null, faceColors: Float32Array | null): void {
+  /** Show the hollow parts, or null for the smooth head. The skins stay for picking. */
+  setCut(parts: { face: PartMesh; cap: PartMesh } | null): void {
     for (const old of this.cut.splice(0)) {
       old.removeFromParent();
       old.geometry.dispose();
@@ -179,15 +181,69 @@ export class Viewer {
     this.head.face.mesh.visible = !parts;
     if (this.head.cap) this.head.cap.mesh.visible = !parts;
     if (parts && this.head.cap) {
-      for (const [group, { view }, colors] of [[this.face, parts.face, faceColors], [this.head.cap.group, parts.cap, null]] as const) {
+      for (const [group, { view }, color, order] of [[this.face, parts.face, SECTION.face, 1], [this.head.cap.group, parts.cap, SECTION.cap, 2]] as const) {
         const geometry = new BufferGeometry();
         geometry.setAttribute('position', new BufferAttribute(view.positions, 3));
         geometry.setAttribute('normal', new BufferAttribute(view.normals, 3));
-        geometry.setAttribute('color', new BufferAttribute(colors ?? view.positions.map((_, i) => SKIN[i % 3]!), 3));
+        geometry.setAttribute('color', new BufferAttribute(view.positions.map((_, i) => SKIN[i % 3]!), 3));
         geometry.setIndex(new BufferAttribute(view.indices, 1));
-        const mesh = new Mesh(geometry, skinMaterial());
-        this.cut.push(mesh);
-        group.add(mesh);
+        const meshes = [new Mesh(geometry, skinMaterial()), ...this.sectionFill(geometry, color, order)];
+        this.cut.push(...meshes);
+        group.add(...meshes);
+      }
+    }
+    this.setHeadSection(this.section);
+  }
+
+  /**
+   * Fill the walls where the section plane cuts them. Counting back faces up and front
+   * faces down leaves a mark in the stencil exactly where the plane runs inside material.
+   */
+  private sectionFill(geometry: BufferGeometry, color: string, order: number): Mesh[] {
+    const count = [[BackSide, IncrementWrapStencilOp], [FrontSide, DecrementWrapStencilOp]] as const;
+    const marks = count.map(([side, op]) => {
+      const mark = new Mesh(geometry, new MeshBasicMaterial({
+        side, depthWrite: false, depthTest: false, colorWrite: false, clippingPlanes: [this.clip],
+        stencilWrite: true, stencilFunc: AlwaysStencilFunc, stencilFail: op, stencilZFail: op, stencilZPass: op,
+      }));
+      mark.renderOrder = order;
+      return mark;
+    });
+    const fill = new Mesh(new PlaneGeometry(600, 600).rotateY(Math.PI / 2), new MeshBasicMaterial({
+      color, side: DoubleSide, stencilWrite: true, stencilRef: 0, stencilFunc: NotEqualStencilFunc,
+      stencilFail: ReplaceStencilOp, stencilZFail: ReplaceStencilOp, stencilZPass: ReplaceStencilOp,
+    }));
+    fill.renderOrder = order + 0.5;
+    fill.onAfterRender = (renderer) => renderer.clearStencil();
+    return [...marks, fill];
+  }
+
+  /** Cut the hollow parts open along the middle plane and show the doll's right half. */
+  setHeadSection(on: boolean): void {
+    this.section = on;
+    this.clip.constant = 0;
+    this.renderer.localClippingEnabled = on;
+    this.cut.forEach((mesh, i) => {
+      // Four meshes per part: the part itself, two that count, and the fill.
+      if (i % 4 === 0) (mesh.material as MeshStandardMaterial).clippingPlanes = on ? [this.clip] : [];
+      else mesh.visible = on;
+    });
+    this.render();
+  }
+
+  /** Show where the head gets cut, or hide it with null. */
+  setPlane(plane: Frame | null): void {
+    if (plane && !this.sheet) {
+      this.sheet = new Mesh(new PlaneGeometry(1, 1), new MeshBasicMaterial({ color: '#1f5c55', transparent: true, opacity: 0.22, side: DoubleSide, depthWrite: false }));
+      this.sheet.renderOrder = 4;
+      this.production.add(this.sheet);
+    }
+    if (this.sheet) {
+      this.sheet.visible = plane !== null;
+      if (plane) {
+        this.sheet.scale.setScalar(this.headHeight * 1.1);
+        this.sheet.position.set(...plane.center);
+        this.sheet.quaternion.setFromUnitVectors(new Vector3(0, 0, 1), new Vector3(...plane.axis));
       }
     }
     this.render();
@@ -333,6 +389,8 @@ function toGeometry(data: TriMesh): BufferGeometry {
 }
 
 export const SKIN = [0.66, 0.6, 0.54] as const;
+/** Cut material of each part in a section. */
+const SECTION = { face: '#c58f6c', cap: '#6f9bb0' };
 const skinMaterial = (): MeshStandardMaterial => new MeshStandardMaterial({
   color: '#ffffff', vertexColors: true, roughness: 0.6, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2,
 });

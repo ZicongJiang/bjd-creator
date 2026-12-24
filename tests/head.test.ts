@@ -4,8 +4,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { createProject, parseProject, productionKey, serializeProject } from '../web/src/core/project';
 import { checkHead, type HeadCheck } from '../web/src/head/check';
 import { defaultRegions, RegionField, regionsError, type RegionSet } from '../web/src/head/field';
-import type { TriMesh } from '../web/src/core/stl';
-import { cutMagnets, DEFAULT_MAGNETS, FLAT_MM, interfaceError, magnetFrames, magnetSizes, MIN_WALL_MM, type Magnets } from '../web/src/head/magnets';
+import { FLAT_MM, interfaceError } from '../web/src/head/check';
 import { linePoint, moveEnd, setStraight, weightField, type ControlLines } from '../web/src/head/lines';
 import { deform, HEAD_CONTROLS, HeadModel, headScale, NO_STRETCH, parseRig, pointAt, RigError, scaled, toCage, toLevel, writeObj, zeroValues, type HeadRig, type HeadValues, type Scale } from '../web/src/head/rig';
 import { blockRig } from './head-helper';
@@ -18,7 +17,7 @@ beforeAll(async () => {
 
 const set = (id: string, L: number, R = L): HeadValues => ({ ...zeroValues(), [id]: { L, R } });
 
-const checkDefault = (rig: HeadRig, values: HeadValues): HeadCheck => checkHead(m, rig, defaultRegions(new HeadModel(rig)), values, 80, NO_STRETCH, magnetSizes(DEFAULT_MAGNETS, 80));
+const checkDefault = (rig: HeadRig, values: HeadValues): HeadCheck => checkHead(m, rig, defaultRegions(new HeadModel(rig)), values, 80, NO_STRETCH);
 
 /** 80 mm per cage unit in every direction. */
 const MM80: Scale = [80, 80, 80];
@@ -289,95 +288,14 @@ describe('head rig, published model', () => {
       }
     });
 
-    describe('magnet holes', () => {
+    it('keeps the interface flat under edits and stretch', () => {
       const model = new HeadModel(load());
-      const field = new RegionField(model);
-      const regions = defaultRegions(model);
-      const lengths = { length: 0.8, width: 1.2, depth: 1.1 };
-      const parts = (stretch: typeof lengths) => {
+      const weights = new RegionField(model).weights(defaultRegions(model), 2);
+      for (const stretch of [NO_STRETCH, { length: 0.8, width: 1.2, depth: 1.1 }]) {
         const scale = headScale(model.rig, 80, stretch);
-        const [face, cap] = [model.mesh(2), model.cap!.mesh(2)];
-        return {
-          scale,
-          face: { positions: deform(face, extreme, scale, field.weights(regions, 2)), indices: face.triangles },
-          cap: { positions: scaled(cap, scale), indices: cap.triangles },
-        };
-      };
-      const exact: Magnets = { enabled: true, radius: 2.5, thickness: 2, gap: 0, floor: 0.5 };
-      const cases = [{ length: 1, width: 1, depth: 1 }, lengths, { length: 1.2, width: 0.8, depth: 0.8 }];
-
-      it('sit in an interface that stays flat under edits and stretch', () => {
-        for (const stretch of cases) {
-          const { scale, face, cap } = parts(stretch);
-          expect(interfaceError(model.rig, scale, model.mesh(2).base, face.positions)).toBeLessThan(FLAT_MM / 10);
-          expect(interfaceError(model.rig, scale, model.cap!.mesh(2).base, cap.positions)).toBeLessThan(FLAT_MM / 10);
-        }
-      });
-
-      it('stay round at 5 mm, at right angles to the interface and in line, whatever the proportions', () => {
-        for (const stretch of cases) {
-          const { scale, face, cap } = parts(stretch);
-          const result = cutMagnets(m, model.rig, scale, face, cap, exact);
-          magnetFrames(model.rig, scale).forEach(({ center, axis }, magnet) => {
-            // Measure the finished meshes: gather the new vertices on the floor of each hole.
-            const centers = (['face', 'cap'] as const).map((part) => {
-              const p = result[part].positions;
-              const rim: [number, number, number][] = [];
-              for (let i = 0; i < p.length; i += 3) {
-                const d = [0, 1, 2].map((k) => p[i + k]! - center[k]!);
-                const along = d.reduce((sum, x, k) => sum + x * axis[k]!, 0) * (part === 'cap' ? 1 : -1);
-                const out = Math.hypot(...d.map((x, k) => x - axis[k]! * along * (part === 'cap' ? 1 : -1)));
-                if (Math.abs(along - 2.5) < 1e-3 && out < 4) {
-                  expect(Math.abs(out * 2 - 5)).toBeLessThan(1e-3);
-                  rim.push([p[i]!, p[i + 1]!, p[i + 2]!]);
-                }
-              }
-              expect(rim.length).toBeGreaterThanOrEqual(128);
-              return [0, 1, 2].map((k) => rim.reduce((sum, v) => sum + v[k]!, 0) / rim.length);
-            });
-            // The line between the two floors is the common axis.
-            const line = centers[1]!.map((x, k) => x - centers[0]![k]!);
-            expect(Math.hypot(...line)).toBeCloseTo(5, 2);
-            line.forEach((x, k) => expect(x / 5).toBeCloseTo(axis[k]!, 3));
-            expect(magnet).toBeLessThan(2);
-          });
-        }
-      });
-
-      it('remove exactly their own volume, and cutting again gives the same parts', () => {
-        const { scale, face, cap } = parts(lengths);
-        const volume = (mesh: TriMesh): number =>
-          new m.Manifold(new m.Mesh({ numProp: 3, vertProperties: new Float32Array(mesh.positions), triVerts: mesh.indices })).volume();
-        const first = cutMagnets(m, model.rig, scale, face, cap, exact);
-        const again = cutMagnets(m, model.rig, scale, face, cap, exact);
-        const hole = 0.5 * 128 * Math.sin((2 * Math.PI) / 128) * 2.5 ** 2 * 2.5;
-        for (const part of ['face', 'cap'] as const) {
-          expect(volume({ face, cap }[part]) - volume(first[part])).toBeCloseTo(2 * hole, 0);
-          expect(volume(again[part])).toBeCloseTo(volume(first[part]), 6);
-        }
-      });
-
-      it('follow the face height until the user sets a size', () => {
-        const size = (settings: object, height: number): number[] => {
-          const { radius, thickness } = magnetSizes({ ...DEFAULT_MAGNETS, ...settings }, height);
-          return [radius, thickness];
-        };
-        expect(size({}, 80)).toEqual([2.5, 2]);
-        expect(size({}, 160)).toEqual([5, 4]);
-        expect(size({}, 10)).toEqual([0.5, 0.5]);
-        expect(size({ radius: 3 }, 160)).toEqual([3, 4]);
-      });
-
-      it('report thin walls and holes that break through', () => {
-        const { scale, face, cap } = parts({ length: 1, width: 1, depth: 1 });
-        const walls = (magnets: Partial<Magnets>): number[] =>
-          cutMagnets(m, model.rig, scale, face, cap, { ...exact, ...magnets }).holes.map((h) => h.wallMm);
-        const small = walls({ radius: 1, thickness: 1 });
-        const normal = walls({});
-        small.forEach((w, i) => expect(w).toBeGreaterThan(normal[i]!));
-        expect(Math.min(...walls({ radius: 4.3 }))).toBeLessThan(MIN_WALL_MM);
-        expect(Math.min(...walls({ thickness: 10 }))).toBe(0);
-      });
+        expect(interfaceError(model.rig, scale, model.mesh(2).base, deform(model.mesh(2), extreme, scale, weights))).toBeLessThan(FLAT_MM / 10);
+        expect(interfaceError(model.rig, scale, model.cap!.mesh(2).base, scaled(model.cap!.mesh(2), scale))).toBeLessThan(FLAT_MM / 10);
+      }
     });
   });
 });

@@ -1,7 +1,6 @@
 import type { ManifoldToplevel, Vec3 } from 'manifold-3d';
 import { RegionField, type RegionSet } from './field';
-import { cutMagnets, FLAT_MM, interfaceError, type MagnetResult, type Magnets } from './magnets';
-import { deform, EXPORT_LEVEL, HeadModel, headScale, scaled, type Stretch, type HeadMesh, type HeadRig, type HeadValues } from './rig';
+import { deform, EXPORT_LEVEL, HeadModel, headScale, type Scale, type Stretch, type HeadMesh, type HeadRig, type HeadValues } from './rig';
 
 export interface HeadCheck {
   ok: boolean;
@@ -15,9 +14,10 @@ export interface HeadCheck {
   samples: number;
   /** Largest distance of the interface from a plane, in mm. */
   interfaceMm: number;
-  /** Both parts with holes, when magnets are on. */
-  magnets: MagnetResult | null;
 }
+
+/** The interface counts as flat within this distance. */
+export const FLAT_MM = 0.01;
 
 /** Distance from the skin to a test point, in mm. */
 const DEPTH = 0.02;
@@ -65,9 +65,23 @@ function measure(m: ManifoldToplevel, mesh: HeadMesh, moving: Uint32Array, posit
   return { crossings, wall };
 }
 
+/** Farthest distance of the flat interface points from the stretched plane, whose normal follows the inverse stretch. */
+export function interfaceError({ interface: plane }: HeadRig, scale: Scale, base: Float64Array, positions: Float64Array): number {
+  if (!plane) return 0;
+  const normal = plane.normal.map((n, k) => n / scale[k]!);
+  const length = Math.hypot(...normal);
+  let worst = 0;
+  for (let i = 0; i < base.length; i += 3) {
+    const along = (p: Float64Array, n: number[]): number => p[i]! * n[0]! + p[i + 1]! * n[1]! + p[i + 2]! * n[2]!;
+    if (Math.abs(along(base, plane.normal) - plane.offset) > 1e-5) continue;
+    worst = Math.max(worst, Math.abs(along(positions, normal) - plane.offset) / length);
+  }
+  return worst;
+}
+
 /** Look for surfaces that pass through each other or fold over near the edited skin. */
 export function checkHead(
-  m: ManifoldToplevel, rig: HeadRig, regions: RegionSet, values: HeadValues, heightMm: number, stretch: Stretch, magnets: Magnets,
+  m: ManifoldToplevel, rig: HeadRig, regions: RegionSet, values: HeadValues, heightMm: number, stretch: Stretch,
 ): HeadCheck {
   const model = new HeadModel(rig);
   const mesh = model.mesh(1);
@@ -86,19 +100,11 @@ export function checkHead(
   }
   const base = measure(m, mesh, weights.moving, before, facesBefore);
   const now = measure(m, mesh, weights.moving, after, facesAfter);
-  // Holes are cut into the shape that gets exported, always starting from the uncut parts.
   const fine = model.mesh(EXPORT_LEVEL);
-  const lid = model.cap?.mesh(EXPORT_LEVEL);
-  const shell = deform(fine, values, scale, field.weights(regions, EXPORT_LEVEL));
-  const interfaceMm = interfaceError(rig, scale, fine.base, shell);
-  const sound = now.crossings === 0 && folded === 0 && interfaceMm < FLAT_MM;
-  const cut = sound && magnets.enabled && rig.interface && lid
-    ? cutMagnets(m, rig, scale, { positions: shell, indices: fine.triangles }, { positions: scaled(lid, scale), indices: lid.triangles }, magnets)
-    : null;
+  const interfaceMm = interfaceError(rig, scale, fine.base, deform(fine, values, scale, field.weights(regions, EXPORT_LEVEL)));
   return {
-    ok: sound && (cut?.holes.every((h) => h.wallMm > 0) ?? true),
+    ok: now.crossings === 0 && folded === 0 && interfaceMm < FLAT_MM,
     interfaceMm,
-    magnets: cut,
     crossings: now.crossings,
     folded,
     wallMm: now.wall,

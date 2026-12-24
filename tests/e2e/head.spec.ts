@@ -211,58 +211,71 @@ test('face and cap open together, stretch as one head and come apart', async ({ 
   expect(errors).toEqual([]);
 });
 
-test('magnet holes follow real sizes, warn, and survive save, undo and reset', async ({ page }) => {
+test('structure: cut, connect, block bad parts, and survive save and undo', async ({ page }) => {
+  test.setTimeout(120_000);
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto('./');
-  await page.getByText('尺寸、检查和导出').click();
-  const enable = page.getByLabel('启用磁铁孔');
-  await expect(enable).not.toBeChecked();
-  const report = page.getByTestId('magnet-check');
+  const report = page.getByTestId('structure-check');
+  const ready = { timeout: 40_000 };
   const setTo = async (label: string, value: string): Promise<void> => {
-    await page.getByLabel(label).fill(value);
-    await page.getByLabel(label).press('Enter');
+    const field = page.getByLabel(label, { exact: true }).locator('xpath=../input[@inputmode]');
+    await field.fill(value);
+    await field.press('Enter');
   };
+  await page.getByRole('button', { name: '结构', exact: true }).click();
+  await expect(page.getByRole('navigation', { name: '结构分类' }).getByRole('button')).toHaveText(['眼槽未开放', '壁厚', '切割', '连接结构', 'S勾卡槽未开放']);
+
+  // The connection waits for the cut to be accepted.
+  await page.getByRole('button', { name: '连接结构' }).click();
+  await expect(page.getByText('先在「切割」里确认切割')).toBeVisible();
+  await page.getByRole('button', { name: '切割', exact: true }).click();
+  await expect(report).toContainText('切割检查没有不合格项', ready);
+  await setTo('位置偏移', '-10');
+  await setTo('倾斜角度', '-15');
+  await expect(report).toContainText('切割面避开双眼和颈部开口', ready);
+  await expect(page.getByRole('button', { name: '确认切割' })).toBeDisabled();
+  await page.getByRole('button', { name: '恢复默认值' }).click();
+  await expect(report).toContainText('切割检查没有不合格项', ready);
+  await page.getByRole('button', { name: '确认切割' }).click();
+  await expect(report).toContainText('切割和连接结构检查没有不合格项，2 项壁厚提醒', ready);
+
+  // Limits follow the other parameters and never change them.
+  await page.getByRole('button', { name: '连接结构' }).click();
+  await expect(page.getByLabel('磁铁座半径 r2')).toBeDisabled();
+  await page.getByRole('button', { name: '壁厚', exact: true }).click();
+  await setTo('前后壁厚 a2', '7');
+  await page.getByRole('button', { name: '连接结构' }).click();
+  await expect(page.getByLabel('磁铁座半径 r2')).toHaveAttribute('max', '5.5');
+  await setTo('磁铁座半径 r2', '9');
+  await expect(page.getByLabel('磁铁座半径 r2')).toHaveValue('4.5');
+
+  // Export, save, undo, reset and import.
+  await page.getByText('尺寸、检查和导出').click();
+  const stl = page.getByRole('button', { name: '后盖 STL' });
+  await expect(stl).toBeEnabled(ready);
   const save = async (name: string): Promise<Buffer> => {
     const waiting = page.waitForEvent('download');
     await page.getByRole('button', { name, exact: true }).click();
     return readFileSync(await (await waiting).path());
   };
-  await expect(page.getByTestId('head-check')).toContainText('未发现', { timeout: 20_000 });
-  const plain = (await save('面壳 STL')).length;
-
-  await enable.check();
-  await setTo('单边装配间隙', '0');
-  await expect(page.getByText('每侧孔径 5 mm')).toBeVisible();
-  await expect(report).toContainText('孔周围最薄', { timeout: 20_000 });
-  const holed = (await save('面壳 STL')).length;
-  // Not larger: the cut also merges triangles inside flat faces.
-  expect(holed).not.toBe(plain);
+  // The latches reach 1.5 mm past the cut, so the cap is no longer flat below.
+  expect(boundsOf(readBinaryStl(new Uint8Array(await save('后盖 STL'))).positions).min[1]).toBeLessThan(-15);
   const project = await save('保存');
-
-  await setTo('磁铁厚度', '10');
-  await expect(report).toContainText('空间不足', { timeout: 20_000 });
-  await expect(page.getByRole('button', { name: '面壳 STL' })).toBeDisabled();
+  expect(JSON.parse(project.toString()).rig.structure).toMatchObject({ a2: 7, confirmed: true });
   await page.getByRole('button', { name: '撤销' }).click();
-  await expect(page.getByLabel('磁铁厚度')).toHaveValue('2');
-  await expect(report).toContainText('孔周围最薄', { timeout: 20_000 });
-  // Cutting again starts from the uncut head, so the file is the same size.
-  expect((await save('面壳 STL')).length).toBe(holed);
-
-  // Magnet sizes follow the face height, except those the user has set.
-  await setTo('磁铁半径', '3');
-  await setTo('面壳高度', '120');
-  await expect(page.getByLabel('磁铁厚度')).toHaveValue('3');
-  await expect(page.getByLabel('磁铁半径')).toHaveValue('3');
-  await setTo('磁铁半径', '');
-  await expect(page.getByLabel('磁铁半径')).toHaveValue('3.8');
-
-  await page.getByRole('button', { name: '重置' }).click();
-  // Reset restores the shape. Physical settings stay, like the face height.
-  await expect(enable).toBeChecked();
-  await enable.uncheck();
+  await page.getByRole('button', { name: '壁厚', exact: true }).click();
+  await expect(page.getByLabel('前后壁厚 a2')).toHaveValue('6');
   await page.getByTestId('import-head-project').setInputFiles({ name: 'a.json', mimeType: 'application/json', buffer: project });
-  await expect(enable).toBeChecked();
-  await expect(page.getByLabel('单边装配间隙')).toHaveValue('0');
+  await expect(page.getByLabel('前后壁厚 a2')).toHaveValue('7');
+  const broken = Buffer.from(project.toString().replace('"a2": 7', '"a2": 4').replace('"a2":7', '"a2":4'));
+  await page.getByTestId('import-head-project').setInputFiles({ name: 'b.json', mimeType: 'application/json', buffer: broken });
+  await expect(page.getByRole('alert')).toContainText('超出范围');
+
+  // Shaping goes on as before, and the connection is checked again afterwards.
+  await page.getByRole('button', { name: '捏脸' }).click();
+  await page.getByLabel('前后', { exact: true }).fill('1');
+  await expect(stl).toBeDisabled();
+  await expect(stl).toBeEnabled(ready);
   expect(errors).toEqual([]);
 });

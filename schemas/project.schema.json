@@ -72,17 +72,25 @@
           "required": ["width", "depth", "length"],
           "properties": { "width": { "type": "number", "minimum": 0.8, "maximum": 1.2 }, "depth": { "type": "number", "minimum": 0.8, "maximum": 1.2 }, "length": { "type": "number", "minimum": 0.8, "maximum": 1.2 } }
         },
-        "magnets": {
-          "description": "Magnet holes in real millimetres, independent of the head's proportions. Without a radius or thickness, it follows heightMm.",
+        "magnets": { "description": "From files before the structure panel. Ignored.", "type": "object" },
+        "structure": {
+          "description": "Wall, cut and connection in real millimetres, independent of the head's proportions. The ranges that depend on each other are checked in web/src/head/structure.ts.",
           "type": "object",
           "additionalProperties": false,
-          "required": ["enabled", "gap", "floor"],
+          "required": ["a1", "a2", "offset", "tilt", "confirmed", "r2", "s", "r1", "h1", "c1", "h2", "c2"],
           "properties": {
-            "enabled": { "type": "boolean" },
-            "radius": { "type": "number", "minimum": 0.5, "maximum": 10 },
-            "thickness": { "type": "number", "minimum": 0.5, "maximum": 10 },
-            "gap": { "description": "Added to the radius.", "type": "number", "minimum": 0, "maximum": 1 },
-            "floor": { "description": "Extra depth behind the magnet.", "type": "number", "minimum": 0, "maximum": 3 }
+            "a1": { "type": "number", "minimum": 3 },
+            "a2": { "type": "number", "minimum": 3 },
+            "offset": { "type": "number" },
+            "tilt": { "description": "Degrees.", "type": "number" },
+            "confirmed": { "type": "boolean" },
+            "r2": { "type": "number", "minimum": 1 },
+            "s": { "type": "number", "minimum": 0 },
+            "r1": { "type": "number", "minimum": 1 },
+            "h1": { "type": "number", "minimum": 1 },
+            "c1": { "type": "number", "minimum": 0 },
+            "h2": { "type": "number", "minimum": 1 },
+            "c2": { "type": "number", "minimum": 0 }
           }
         },
         "regions": {

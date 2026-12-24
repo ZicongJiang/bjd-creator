@@ -6,6 +6,8 @@ export interface Cage {
   quads: number[];
   /** Quads that touch the other part. Their border stays a sharp edge when the cage is subdivided. */
   mate?: number[];
+  /** Quads of the skin that is seen from outside. */
+  outer?: number[];
 }
 
 type Vec = [number, number, number];
@@ -82,7 +84,7 @@ const isVec = (v: unknown): v is Vec => Array.isArray(v) && v.length === 3 && v.
 const isUnit = (v: unknown): boolean => isVec(v) && Math.abs(Math.hypot(...v) - 1) < 1e-3;
 
 /** Validate one cage and return its vertex count. */
-function checkCage({ vertices, quads, mate = [] }: Partial<Cage>): number {
+function checkCage({ vertices, quads, mate = [], outer = [] }: Partial<Cage>): number {
   const count = Array.isArray(vertices) ? vertices.length / 3 : 0;
   if (!Array.isArray(vertices) || !Number.isInteger(count) || count < 8 || count > MAX_VERTICES
     || !vertices.every((v) => Number.isFinite(v))) throw new RigError('头模包的顶点数据不合法');
@@ -91,6 +93,7 @@ function checkCage({ vertices, quads, mate = [] }: Partial<Cage>): number {
     throw new RigError('头模包的四边面数据不合法');
   }
   if (!Array.isArray(mate) || !mate.every(below(quads.length / 4))) throw new RigError('头模包的接缝数据不合法');
+  if (!Array.isArray(outer) || !outer.every(below(quads.length / 4))) throw new RigError('头模包的外表面数据不合法');
   return count;
 }
 

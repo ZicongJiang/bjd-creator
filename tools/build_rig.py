@@ -4,7 +4,8 @@
 
 Both cages share one coordinate system and touch along identical, opposite quads.
 The region file is in the cage's own units and describes the doll's left side:
-center is seen from the front (x to the left side, z up); the ends of the two
+openings are closed loops of face vertices where the skin turns into the inner
+wall: the neck slot and both eyes. center is seen from the front (x to the left side, z up); the ends of the two
 control lines are surface distances from that center (outward, up).
 """
 import json
@@ -252,6 +253,38 @@ def front_anchor(points, quads, x, z):
     return best[1]
 
 
+def outer_quads(points, quads, mate, openings):
+    """The skin that is seen from outside, up to the mating surface and the openings."""
+    barrier = {frozenset(pair) for loop in openings for pair in zip(loop, loop[1:] + loop[:1])}
+    skip = set(mate)
+    sides = {}
+    for q, quad in enumerate(quads):
+        for k in range(4):
+            sides.setdefault(frozenset((quad[k], quad[(k + 1) % 4])), []).append(q)
+    if not barrier <= sides.keys():
+        raise ValueError("an opening does not follow the edges of the cage")
+    left, patches = set(range(len(quads))) - skip, []
+    while left:
+        stack = [left.pop()]
+        patch = set(stack)
+        while stack:
+            quad = quads[stack.pop()]
+            for k in range(4):
+                edge = frozenset((quad[k], quad[(k + 1) % 4]))
+                for q in sides[edge] if edge not in barrier else ():
+                    if q in left:
+                        left.remove(q)
+                        patch.add(q)
+                        stack.append(q)
+        patches.append(patch)
+
+    def size(patch):
+        used = [points[i] for q in patch for i in quads[q]]
+        return sum(max(p[k] for p in used) - min(p[k] for p in used) for k in range(3))
+
+    return sorted(max(patches, key=size))
+
+
 def flat(points):
     return [round(c, 6) + 0.0 for p in points for c in p]
 
@@ -275,8 +308,10 @@ def main():
         "format": "bjd-head-rig", "version": 2, "id": config["id"], "nameZh": config["nameZh"],
         "axes": "Z up, face -Y", "defaultHeightMm": config["defaultHeightMm"],
         "vertices": flat(points), "quads": [i for q in quads for i in q], "mate": mate,
+        "outer": outer_quads(points, quads, mate, config["openings"]),
         "cap": {
             "vertices": flat(cap_points), "quads": [i for q in cap_quads for i in q], "mate": cap_mate,
+            "outer": outer_quads(cap_points, cap_quads, cap_mate, []),
             "open": opening_direction(cap_points, cap_quads, cap_mate),
         },
         "interface": {"normal": normal, "offset": offset, "magnets": anchors},

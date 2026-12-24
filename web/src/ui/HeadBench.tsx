@@ -1,17 +1,20 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { createProject, parseProject, productionKey, serializeProject, type Project } from '../core/project';
 import { writeBinaryStl } from '../core/stl';
-import type { HeadCheck } from '../head/check';
+import { cutPlane, type StructureResult } from '../head/build-structure';
+import { FLAT_MM, type HeadCheck } from '../head/check';
 import { defaultRegions, RegionField, regionsError, type RegionSet } from '../head/field';
-import { DEFAULT_MAGNETS, FLAT_MM, MAGNET_LIMITS, magnetSizes, MIN_WALL_MM, type Hole, type Magnets, type MagnetSettings } from '../head/magnets';
 import { MAX_HALF, MIN_HALF, moveEnd, setStraight, type ControlLines } from '../head/lines';
 import {
   CATEGORIES, deform, EXPORT_LEVEL, HEAD_CONTROLS, HeadModel, headScale, isOpenRegion, MAX_STRETCH, MIN_STRETCH, NO_STRETCH, parseRig,
-  pointAt, RANGE_MM, scaled, toCage, toLevel, WHOLE, writeObj, type Anchor, type HeadMesh, type HeadRig, type HeadValues, type Scale, type Side, type Stretch, type Weights,
+  pointAt, RANGE_MM, scaled, toCage, toLevel, WHOLE, writeObj, type Anchor, type HeadMesh, type HeadRig, type HeadValues, type Side, type Stretch, type Weights,
 } from '../head/rig';
-import { startJob } from '../production/client';
+import { DEFAULT_STRUCTURE, structureError, type Structure } from '../head/structure';
+import { startJob, StructureClient } from '../production/client';
 import { download } from './download';
 import { useProjectHistory } from './history';
+import { MmField } from './MmField';
+import { failed, StructurePanel, type StructurePanelId } from './StructurePanel';
 import { SKIN, Viewer, type CameraName, type Handle } from './viewer';
 
 const CAMERAS: [CameraName, string][] = [['front', '正面'], ['side', '侧面'], ['three-quarter', '45°'], ['back', '后面']];
@@ -19,13 +22,11 @@ const SIDES: [Side, string][] = [['L', '左'], ['R', '右']];
 /** Subdivision steps of the preview. */
 const PRECISIONS: [number, string][] = [[1, '低'], [2, '标准'], [3, '高']];
 const LINES = [['h', '横线', '#0b3d91', '横向'], ['v', '竖线', '#8a1c7c', '纵向']] as const;
-const MAGNET_FIELDS: [Exclude<keyof Magnets, 'enabled'>, string][] =
-  [['radius', '磁铁半径'], ['thickness', '磁铁厚度'], ['gap', '单边装配间隙'], ['floor', '孔底余量']];
 const STRETCH: [keyof Stretch, string, string][] = [['length', '长度', '上下'], ['width', '宽度', '左右'], ['depth', '深度', '前后']];
 
 function headProject(model: HeadModel): Project {
   const { id, defaultHeightMm: heightMm } = model.rig;
-  return { ...createProject('LOCAL-HEAD'), rig: { id, heightMm, regions: defaultRegions(model), stretch: NO_STRETCH, magnets: DEFAULT_MAGNETS }, view: { camera: 'three-quarter', projection: 'ortho' } };
+  return { ...createProject('LOCAL-HEAD'), rig: { id, heightMm, regions: defaultRegions(model), stretch: NO_STRETCH, structure: DEFAULT_STRUCTURE }, view: { camera: 'three-quarter', projection: 'ortho' } };
 }
 
 function valuesOf(project: Project): HeadValues {
@@ -41,8 +42,7 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
   const { heightMm } = project.rig!;
   const regions = project.rig!.regions!;
   const stretch = project.rig!.stretch!;
-  const saved = project.rig!.magnets!;
-  const magnets = useMemo(() => magnetSizes(saved, heightMm), [saved, heightMm]);
+  const structure = project.rig!.structure!;
   const values = useMemo(() => valuesOf(project), [project]);
 
   const [precision, setPrecision] = useState(EXPORT_LEVEL);
@@ -51,11 +51,17 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
   const cap = model.cap?.mesh(precision) ?? null;
   const weights = useMemo(() => field.weights(regions, precision), [field, regions, precision]);
   const scale = useMemo(() => headScale(rig, heightMm, stretch), [rig, heightMm, stretch]);
-  /** Way the cap comes off, stretched with the head so that it still does not catch. */
+  /** The structure needs both parts and their outer skin. Packages without them can only be sculpted. */
+  const canBuild = !!(rig.interface && rig.outer && rig.cap?.outer);
+  const [tab, setTab] = useState<'sculpt' | 'structure'>('sculpt');
+  const [panel, setPanel] = useState<StructurePanelId>('wall');
+  const plane = useMemo(() => (canBuild ? cutPlane(model, scale, structure) : null), [canBuild, model, scale, structure]);
+  /** Way the cap comes off: square to the cut, or as the original parts allow, stretched with the head. */
   const open = useMemo((): [number, number, number] => {
+    if (tab === 'structure' && plane) return plane.axis;
     const way = (rig.cap?.open ?? [0, 1, 0]).map((x, k) => x * scale[k]!);
     return way.map((x) => x / Math.hypot(...way)) as [number, number, number];
-  }, [rig, scale]);
+  }, [rig, scale, tab, plane]);
   const box = useMemo(() => unitBox(model), [model]);
   const [explode, setExplode] = useState(0);
   const explodeRef = useRef(explode);
@@ -74,7 +80,8 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
   const [message, setMessage] = useState<string | null>(null);
   const [check, setCheck] = useState<{ key: string; result: HeadCheck } | null>(null);
 
-  const key = productionKey(project);
+  /** The structure does not change the shape, so the shape check does not depend on it. */
+  const key = productionKey({ ...project, rig: { ...project.rig!, structure: undefined } });
   const current = check?.key === key ? check.result : null;
 
   useEffect(() => {
@@ -94,7 +101,7 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
     viewer.current?.setHeadHeight(heightMm);
   }, [heightMm]);
 
-  const activeRegion = region && isOpenRegion(region.id) ? region : null;
+  const activeRegion = tab === 'sculpt' && region && isOpenRegion(region.id) ? region : null;
   const colors = useMemo(() => skinColors(skin, showLines && activeRegion ? weights : null), [skin, weights, showLines, activeRegion]);
   const positions = useMemo(
     () => deform(skin, showOriginal ? {} : values, scale, weights),
@@ -127,23 +134,47 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
     viewer.current?.setLines(traces.map(({ color, points }) => ({ color, points: points.map((p) => p && place(p)) })), handles);
   }, [traces, positions, skin]);
 
-  const cut = current?.magnets ?? null;
+  const structureKey = productionKey(project);
+  const [built, setBuilt] = useState<{ key: string; draft: boolean; result: StructureResult } | null>(null);
+  const [buildError, setBuildError] = useState<{ key: string; message: string } | null>(null);
+  const client = useRef<StructureClient | null>(null);
   useEffect(() => {
-    viewer.current?.setCut(cut, cut && showLines && activeRegion ? cutColors(model, field.weights(regions, EXPORT_LEVEL), values, scale, cut.face.view.positions) : null);
-  }, [cut, skin, cap, showLines, activeRegion, model, field, regions, values, scale]);
+    const created = new StructureClient((reply) => {
+      if (reply.type === 'structure') setBuilt(reply);
+      else if (reply.type === 'error') setBuildError({ key: reply.key ?? '', message: reply.message });
+    });
+    client.current = created;
+    return () => { client.current = null; created.dispose(); };
+  }, []);
+  const structureResult = built?.key === structureKey && !built.draft ? built.result : null;
+  const wantStructure = canBuild && (tab === 'structure' || structure.confirmed);
+  useEffect(() => {
+    if (!wantStructure || structureResult) return undefined;
+    const timer = setTimeout(() => {
+      setBuildError(null);
+      client.current?.request(rig, { key: structureKey, ...latest.current, heightMm, stretch, structure });
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [wantStructure, structureResult, structureKey, rig, heightMm, stretch, structure]);
+  // While parameters change, the last result stays on screen until the next one arrives.
+  const shown = tab === 'structure' ? built?.result ?? null : null;
+  useEffect(() => viewer.current?.setCut(shown), [shown, skin, cap]);
+  const [section, setSection] = useState(false);
+  useEffect(() => viewer.current?.setHeadSection(section && shown !== null), [section, shown]);
+  useEffect(() => viewer.current?.setPlane(tab === 'structure' && panel === 'cut' ? plane : null), [tab, panel, plane]);
 
   const latest = useRef({ values, regions });
   latest.current = { values, regions };
   useEffect(() => {
     let stop: (() => void) | null = null;
     const timer = setTimeout(() => {
-      stop = startJob({ mode: 'head', rig, ...latest.current, heightMm, stretch, magnets }, (reply) => {
+      stop = startJob({ mode: 'head', rig, ...latest.current, heightMm, stretch }, (reply) => {
         if (reply.type === 'head') setCheck({ key, result: reply.result });
         else if (reply.type === 'error') setMessage(`检查失败：${reply.message}`);
       });
     }, 250);
     return () => { clearTimeout(timer); stop?.(); };
-  }, [key, rig, heightMm, stretch, magnets]);
+  }, [key, rig, heightMm, stretch]);
 
   /** The side adjusted last. Turning symmetry on copies it to the other side. */
   const lastSide = useRef<Side>('L');
@@ -202,10 +233,8 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
     edit('height', (p) => ({ ...p, rig: { ...p.rig!, heightMm: value } }));
     commit();
   };
-  const setMagnets = (change: Partial<MagnetSettings>): void => {
-    edit('magnets', (p) => ({ ...p, rig: { ...p.rig!, magnets: { ...p.rig!.magnets!, ...change } } }));
-    commit();
-  };
+  const setStructure = (change: Partial<Structure>): void =>
+    edit(`structure-${Object.keys(change).join()}`, (p) => ({ ...p, rig: { ...p.rig!, structure: { ...p.rig!.structure!, ...change } } }));
   const importProject = async (file: File | undefined): Promise<void> => {
     if (!file) return;
     try {
@@ -220,8 +249,10 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
       const old = Object.values(loaded.rig.regions ?? {}).some(({ h, v }) => h.half === undefined || v.half === undefined);
       const saved = old ? undefined : loaded.rig.regions;
       const problem = saved && regionsError(saved, model);
-      if (problem) throw new Error(problem);
-      edit('import', () => ({ ...loaded, rig: { ...loaded.rig!, regions: saved ?? initial.rig!.regions!, stretch: loaded.rig!.stretch ?? NO_STRETCH, magnets: loaded.rig!.magnets ?? DEFAULT_MAGNETS } }));
+      const inside = loaded.rig.structure ?? DEFAULT_STRUCTURE;
+      const broken = problem ?? structureError(inside);
+      if (broken) throw new Error(broken);
+      edit('import', () => ({ ...loaded, rig: { id: loaded.rig!.id, heightMm: loaded.rig!.heightMm, regions: saved ?? initial.rig!.regions!, stretch: loaded.rig!.stretch ?? NO_STRETCH, structure: inside } }));
       commit();
       setMessage(saved ? null : '这个工程来自旧版本。滑块数值已恢复，控制线用默认值，外形会有变化。');
     } catch (cause) {
@@ -230,9 +261,9 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
   };
 
   const fineParts = (): { name: string; positions: Float32Array | Float64Array; faces: Uint32Array }[] => {
-    if (cut) return [['face', cut.face], ['cap', cut.cap]].map(([name, mesh]) => {
-      const { positions: p, indices } = mesh as typeof cut.face;
-      return { name: `${rig.id}_${name as string}`, positions: p, faces: indices };
+    if (structure.confirmed && structureResult) return (['face', 'cap'] as const).map((part) => {
+      const { positions: p, indices } = structureResult[part];
+      return { name: `${rig.id}_${part}`, positions: p, faces: indices };
     });
     const face = model.mesh(EXPORT_LEVEL);
     const back = model.cap?.mesh(EXPORT_LEVEL);
@@ -259,6 +290,8 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
   };
 
   const sound = current !== null && current.crossings === 0 && current.folded === 0 && current.interfaceMm < FLAT_MM;
+  /** With an accepted cut, only parts with a sound connection leave the page. */
+  const exportable = !!current?.ok && (!structure.confirmed || (structureResult !== null && structureResult.linked && failed(structureResult).length === 0));
   const sides = project.symmetry ? ([['L', '']] as [Side, string][]) : SIDES;
 
   return (
@@ -278,11 +311,22 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
 
       <section className="stage">
         <div className="canvas" ref={host} />
-        {current && !current.ok && <div className="clash" role="status">{sound ? '磁铁孔会穿透模型，请减小磁铁尺寸' : '当前组合会穿模或翻面，请减小位移'}</div>}
+        {current && !current.ok && <div className="clash" role="status">当前组合会穿模或翻面，请减小位移</div>}
+        {current?.ok && tab === 'structure' && structureResult && failed(structureResult).length > 0 && <div className="clash" role="status">结构不合格：{failed(structureResult)[0]!.labelZh}</div>}
         {message && <div className="alert" role="alert">{message}<button onClick={() => setMessage(null)}>关闭</button></div>}
       </section>
 
       <aside>
+        {canBuild && (
+          <nav className="tabs" aria-label="步骤">
+            <button aria-pressed={tab === 'sculpt'} onClick={() => setTab('sculpt')}>捏脸</button>
+            <button aria-pressed={tab === 'structure'} onClick={() => setTab('structure')}>结构</button>
+          </nav>
+        )}
+        {tab === 'structure' ? (
+          <StructurePanel panel={panel} onPanel={setPanel} structure={structure} result={structureResult}
+            error={buildError?.key === structureKey || buildError?.key === '' ? buildError.message : null} onChange={setStructure} onCommit={commit} />
+        ) : (<>
         <nav className="categories" aria-label="编辑分类">
           {CATEGORIES.map((item) => (
             <button key={item.nameZh} aria-pressed={item === category}
@@ -371,6 +415,7 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
             </>
           )}
         </section>
+        </>)}
 
         <details>
           <summary>尺寸、检查和导出</summary>
@@ -386,35 +431,17 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
             </div>
           ) : <p className="muted">检查中…</p>}
 
-          {rig.interface && (
-            <>
-              <h2>磁铁孔</h2>
-              <label><input type="checkbox" checked={magnets.enabled} onChange={(e) => setMagnets({ enabled: e.target.checked })} /> 启用磁铁孔</label>
-              {magnets.enabled && (
-                <>
-                  {MAGNET_FIELDS.map(([name, label]) => (
-                    <MmField key={name} id={`magnet-${name}`} label={label} value={magnets[name]} limits={MAGNET_LIMITS[name]}
-                      onApply={(value) => setMagnets({ [name]: value })}
-                      onClear={name === 'radius' || name === 'thickness' ? () => setMagnets({ [name]: undefined }) : undefined} />
-                  ))}
-                  <p className="muted">每侧孔径 {mm2(2 * (magnets.radius + magnets.gap))} mm，孔深 {mm2(magnets.thickness + magnets.floor)} mm。面壳和后盖各装一块，尺寸不随头部比例改变。半径和厚度默认按面壳高度等比给出，填了自己的数值就不再变，清空可恢复默认。</p>
-                  {cut ? <MagnetReport holes={cut.holes} /> : <p className="muted">{current ? '请先解决穿模，再生成磁铁孔。' : '正在生成磁铁孔…'}</p>}
-                </>
-              )}
-            </>
-          )}
-
           <h2>导出</h2>
           <div className="row">
             {(cap ? ['面壳', '后盖'] : ['面壳']).map((part, i) => (
               <Fragment key={part}>
-                <button className="primary" disabled={!current?.ok} onClick={() => exportObj(i)}>{part} OBJ</button>
-                <button disabled={!current?.ok} onClick={() => exportStl(i)}>{part} STL</button>
+                <button className="primary" disabled={!exportable} onClick={() => exportObj(i)}>{part} OBJ</button>
+                <button disabled={!exportable} onClick={() => exportStl(i)}>{part} STL</button>
                 <button onClick={() => exportCage(i)}>{part}控制网格</button>
               </Fragment>
             ))}
           </div>
-          <p className="muted">面壳和后盖各存一个文件，同时打开时位置对齐。OBJ 和 STL 由控制网格细分得到，固定用“标准”精度。细分会把接缝以外的硬边变圆。面壳和后盖的配合面完全贴合，没有留打印间隙，暂时不能用于试装。{rig.interface && (magnets.enabled ? 'OBJ 和 STL 带磁铁孔，控制网格不带。' : '当前导出不带磁铁孔。')}</p>
+          <p className="muted">{structure.confirmed ? 'OBJ 和 STL 带新的壁厚、切割和连接结构，检查不合格时不能导出。眼槽和 S勾卡槽未完成，还不能投产。' : 'OBJ 和 STL 目前是原模型的分件，不含新的壁厚和连接结构。要带上结构，请先在「结构 → 切割」里确认切割。'}{cap && '每件存一个文件，同时打开时位置对齐。'}控制网格始终是原模型的分件。</p>
           <p><a href="#models">其他模型和测试件</a></p>
         </details>
       </aside>
@@ -429,70 +456,13 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
           <label>爆炸 <input type="range" min={0} max={60} step={1} value={explode} aria-label="爆炸距离"
             onChange={(e) => setExplode(+e.target.value)} /></label>
         )}
+        {tab === 'structure' && <label><input type="checkbox" checked={section} onChange={(e) => setSection(e.target.checked)} /> 剖面</label>}
         <label>预览精度 <select value={precision} onChange={(e) => setPrecision(+e.target.value)}>
           {PRECISIONS.map(([level, name]) => <option key={level} value={level}>{name}</option>)}
         </select></label>
       </footer>
     </div>
   );
-}
-
-const mm2 = (x: number): string => String(+x.toFixed(2));
-
-/** A number in millimetres that applies on Enter or when the field loses focus. */
-function MmField({ id, label, value, limits: [min, max], onApply, onClear }: {
-  id: string; label: string; value: number; limits: readonly [number, number]; onApply: (value: number) => void;
-  /** Called when the field is emptied, if that means something. */
-  onClear?: () => void;
-}) {
-  const [text, setText] = useState(String(value));
-  useEffect(() => setText(String(value)), [value]);
-  const apply = (): void => {
-    const next = Number(text.replace(',', '.'));
-    if (text.trim() === '') {
-      setText(String(value));
-      onClear?.();
-    } else if (!(next >= min && next <= max)) setText(String(value));
-    else if (next !== value) onApply(next);
-  };
-  return (
-    <div className="control">
-      <label htmlFor={id}>{label}</label>
-      <input id={id} inputMode="decimal" value={text} title={`${min}–${max} mm`} onChange={(e) => setText(e.target.value)}
-        onBlur={apply} onKeyDown={(e) => { if (e.key === 'Enter') apply(); }} />
-      <span>mm</span>
-    </div>
-  );
-}
-
-function MagnetReport({ holes }: { holes: Hole[] }) {
-  const name = ({ part, magnet }: Hole): string => `${part === 'face' ? '面壳' : '后盖'}${['后侧', '前侧'][magnet] ?? magnet + 1}`;
-  const through = holes.filter((h) => h.wallMm === 0);
-  const thin = holes.filter((h) => h.wallMm > 0 && h.wallMm < MIN_WALL_MM);
-  const least = Math.min(...holes.map((h) => h.wallMm));
-  return (
-    <div data-testid="magnet-check">
-      {through.length > 0 && <p className="warn">空间不足：{through.map(name).join('、')}的磁铁孔会穿透模型。请减小半径或厚度，导出已停用。</p>}
-      {thin.length > 0 && <p className="warn">壁厚不足：{thin.map((h) => `${name(h)} ${h.wallMm.toFixed(2)} mm`).join('、')}，低于 {MIN_WALL_MM} mm。</p>}
-      {least >= MIN_WALL_MM && <p className="ok">孔周围最薄 {least.toFixed(2)} mm</p>}
-    </div>
-  );
-}
-
-/** Heat map for the cut face. Cutting keeps every other vertex exactly where it was. */
-function cutColors(model: HeadModel, weights: Weights, values: HeadValues, scale: Scale, cut: Float32Array): Float32Array {
-  const mesh = model.mesh(EXPORT_LEVEL);
-  const p = new Float32Array(deform(mesh, values, scale, weights));
-  const colors = skinColors(mesh, weights);
-  const key = (a: Float32Array, i: number): string => `${a[i]},${a[i + 1]},${a[i + 2]}`;
-  const at = new Map<string, number>();
-  for (const v of weights.moving) at.set(key(p, v * 3), v * 3);
-  const out = cut.map((_, i) => SKIN[i % 3]!);
-  for (let i = 0; i < cut.length; i += 3) {
-    const from = at.get(key(cut, i));
-    if (from !== undefined) out.set(colors.subarray(from, from + 3), i);
-  }
-  return out;
 }
 
 /** Size of the assembled head in cage units, measured on the exported shape. */
