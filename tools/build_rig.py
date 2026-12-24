@@ -92,6 +92,114 @@ def mating_quads(face_points, face_quads, cap_points, cap_quads):
     return face, cap
 
 
+SNAP = 0.006  # interface points closer to the plane than this are meant to be flat
+POCKET = 200  # a separate patch behind the interface with fewer quads is a magnet hole
+
+
+def flatten_interface(parts, mates):
+    """Close the magnet holes and make the interface one flat plane with two locating pins.
+
+    Vertices and quads keep their numbers: the points of a hole's wall and floor
+    move into the plane, spread evenly inside its rim. Returns the plane and the
+    center of each hole.
+    """
+    pockets = [separate_patches(points, quads, mate) for (points, quads), mate in zip(parts, mates)]
+    points, quads = parts[0]
+    flat = {i for q in mates[0] for i in quads[q]}
+    # Fit z = slope * y + offset. The head is mirrored, so the plane does not lean sideways.
+    # The first fit uses every point. The second leaves out the pins.
+    for _ in range(3):
+        ys = [points[i][1] for i in flat]
+        zs = [points[i][2] for i in flat]
+        my, mz = sum(ys) / len(ys), sum(zs) / len(zs)
+        slope = sum((y - my) * (z - mz) for y, z in zip(ys, zs)) / sum((y - my) ** 2 for y in ys)
+        size = math.hypot(1, slope)
+        normal = (0.0, -slope / size, 1 / size)
+        offset = normal[1] * my + normal[2] * mz
+        flat = {i for q in mates[0] for i in quads[q] if abs(height(points[i], normal, offset)) < SNAP}
+    along = (0.0, normal[2], -normal[1])
+
+    def in_plane(p):
+        return p[0], along[1] * p[1] + along[2] * p[2]
+
+    def lift(u, v):
+        return u, offset * normal[1] + v * along[1], offset * normal[2] + v * along[2]
+
+    centers = []
+    for (points, quads), mate, holes in zip(parts, mates, pockets):
+        for i in {i for q in mate for i in quads[q]}:
+            if abs(height(points[i], normal, offset)) < SNAP:
+                points[i] = lift(*in_plane(points[i]))
+        rim_points = {i for q in mate for i in quads[q]}
+        for hole in holes:
+            inside = {i for q in hole for i in quads[q]}
+            rim = inside & rim_points
+            neighbours = {i: set() for i in inside}
+            for q in hole:
+                for k in range(4):
+                    neighbours[quads[q][k]].update((quads[q][k - 1], quads[q][(k + 1) % 4]))
+            at = {i: in_plane(points[i]) for i in rim}
+            u, v, radius, error = fit_circle(list(at.values()))
+            if points is parts[0][0]:
+                centers.append(lift(0.0 if abs(u) < 1e-4 else u, v))
+                print(f"magnet hole at {centers[-1]}, radius {radius:.4f} (fit within {error:.4f})")
+            at.update({i: (u, v) for i in inside - rim})
+            # Each inner point ends in the middle of its neighbours, which never folds inside a round rim.
+            for _ in range(5000):
+                for i in inside - rim:
+                    near = [at[n] for n in neighbours[i]]
+                    at[i] = (sum(p[0] for p in near) / len(near), sum(p[1] for p in near) / len(near))
+            for i in inside - rim:
+                points[i] = lift(*at[i])
+    return normal, offset, centers, [{q for hole in holes for q in hole} for holes in pockets]
+
+
+def height(point, normal, offset):
+    return sum(a * b for a, b in zip(point, normal)) - offset
+
+
+def fit_circle(at):
+    """Least-squares circle: center u, center v, radius, worst distance from it."""
+    mu, mv = (sum(p[k] for p in at) / len(at) for k in (0, 1))
+    suu = svv = suv = su = sv = 0.0
+    for u, v in at:
+        u, v = u - mu, v - mv
+        q = u * u + v * v
+        suu, svv, suv, su, sv = suu + u * u, svv + v * v, suv + u * v, su + q * u / 2, sv + q * v / 2
+    det = suu * svv - suv * suv
+    cu, cv = (su * svv - sv * suv) / det + mu, (sv * suu - su * suv) / det + mv
+    distances = [math.hypot(u - cu, v - cv) for u, v in at]
+    radius = sum(distances) / len(distances)
+    return cu, cv, radius, max(abs(d - radius) for d in distances)
+
+
+def separate_patches(points, quads, mate):
+    """Small quad patches that only the interface connects to the rest of the part."""
+    border = {i for q in mate for i in quads[q]}
+    rest = set(range(len(quads))) - set(mate)
+    edges = {}
+    for q in rest:
+        for k in range(4):
+            edges.setdefault(frozenset((quads[q][k - 1], quads[q][k])), []).append(q)
+    links = {q: set() for q in rest}
+    for pair in edges.values():
+        if len(pair) == 2:
+            links[pair[0]].add(pair[1])
+            links[pair[1]].add(pair[0])
+    out = []
+    while rest:
+        patch, stack = set(), [rest.pop()]
+        while stack:
+            q = stack.pop()
+            patch.add(q)
+            found = links[q] & rest
+            rest -= found
+            stack.extend(found)
+        if len(patch) < POCKET and border & {i for q in patch for i in quads[q]}:
+            out.append(sorted(patch))
+    return sorted(out)
+
+
 def opening_direction(points, quads, mate):
     """Direction in the middle plane that lifts the cap off without catching on the face."""
     normals = []
@@ -154,6 +262,8 @@ def main():
     cap_points, cap_quads = read_obj(cap_path)
     mate, cap_mate = mating_quads(points, quads, cap_points, cap_quads)
     locked = set(locked_vertices(points, quads)) | {i for q in mate for i in quads[q]}
+    normal, offset, anchors, pockets = flatten_interface([(points, quads), (cap_points, cap_quads)], [mate, cap_mate])
+    locked |= {i for q in pockets[0] for i in quads[q]}
     with open(config_path, encoding="utf-8") as fh:
         config = json.load(fh)
     for region in config["regions"].values():
@@ -169,6 +279,7 @@ def main():
             "vertices": flat(cap_points), "quads": [i for q in cap_quads for i in q], "mate": cap_mate,
             "open": opening_direction(cap_points, cap_quads, cap_mate),
         },
+        "interface": {"normal": normal, "offset": offset, "magnets": anchors},
         "locked": sorted(locked), "guard": config["guard"], "regions": config["regions"],
     }
     with open(out, "w", encoding="utf-8") as fh:

@@ -1,6 +1,7 @@
 import type { ManifoldToplevel, Vec3 } from 'manifold-3d';
 import { RegionField, type RegionSet } from './field';
-import { deform, HeadModel, headScale, type Stretch, type HeadMesh, type HeadRig, type HeadValues } from './rig';
+import { cutMagnets, FLAT_MM, interfaceError, type MagnetResult, type Magnets } from './magnets';
+import { deform, EXPORT_LEVEL, HeadModel, headScale, scaled, type Stretch, type HeadMesh, type HeadRig, type HeadValues } from './rig';
 
 export interface HeadCheck {
   ok: boolean;
@@ -12,6 +13,10 @@ export interface HeadCheck {
   wallMm: number;
   baseWallMm: number;
   samples: number;
+  /** Largest distance of the interface from a plane, in mm. */
+  interfaceMm: number;
+  /** Both parts with holes, when magnets are on. */
+  magnets: MagnetResult | null;
 }
 
 /** Distance from the skin to a test point, in mm. */
@@ -61,10 +66,13 @@ function measure(m: ManifoldToplevel, mesh: HeadMesh, moving: Uint32Array, posit
 }
 
 /** Look for surfaces that pass through each other or fold over near the edited skin. */
-export function checkHead(m: ManifoldToplevel, rig: HeadRig, regions: RegionSet, values: HeadValues, heightMm: number, stretch: Stretch): HeadCheck {
+export function checkHead(
+  m: ManifoldToplevel, rig: HeadRig, regions: RegionSet, values: HeadValues, heightMm: number, stretch: Stretch, magnets: Magnets,
+): HeadCheck {
   const model = new HeadModel(rig);
   const mesh = model.mesh(1);
-  const weights = new RegionField(model).weights(regions, 1);
+  const field = new RegionField(model);
+  const weights = field.weights(regions, 1);
   const scale = headScale(rig, heightMm, stretch);
   const before = deform(mesh, {}, scale, weights);
   const after = deform(mesh, values, scale, weights);
@@ -78,8 +86,19 @@ export function checkHead(m: ManifoldToplevel, rig: HeadRig, regions: RegionSet,
   }
   const base = measure(m, mesh, weights.moving, before, facesBefore);
   const now = measure(m, mesh, weights.moving, after, facesAfter);
+  // Holes are cut into the shape that gets exported, always starting from the uncut parts.
+  const fine = model.mesh(EXPORT_LEVEL);
+  const lid = model.cap?.mesh(EXPORT_LEVEL);
+  const shell = deform(fine, values, scale, field.weights(regions, EXPORT_LEVEL));
+  const interfaceMm = interfaceError(rig, scale, fine.base, shell);
+  const sound = now.crossings === 0 && folded === 0 && interfaceMm < FLAT_MM;
+  const cut = sound && magnets.enabled && rig.interface && lid
+    ? cutMagnets(m, rig, scale, { positions: shell, indices: fine.triangles }, { positions: scaled(lid, scale), indices: lid.triangles }, magnets)
+    : null;
   return {
-    ok: now.crossings === 0 && folded === 0,
+    ok: sound && (cut?.holes.every((h) => h.wallMm > 0) ?? true),
+    interfaceMm,
+    magnets: cut,
     crossings: now.crossings,
     folded,
     wallMm: now.wall,

@@ -204,3 +204,51 @@ test('face and cap open together, stretch as one head and come apart', async ({ 
   await expect.poll(() => mm('length')).toBeCloseTo(before.length * 1.1, 0);
   expect(errors).toEqual([]);
 });
+
+test('magnet holes follow real sizes, warn, and survive save, undo and reset', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto('./');
+  await page.getByText('尺寸、检查和导出').click();
+  const enable = page.getByLabel('启用磁铁孔');
+  await expect(enable).not.toBeChecked();
+  const report = page.getByTestId('magnet-check');
+  const setTo = async (label: string, value: string): Promise<void> => {
+    await page.getByLabel(label).fill(value);
+    await page.getByLabel(label).press('Enter');
+  };
+  const save = async (name: string): Promise<Buffer> => {
+    const waiting = page.waitForEvent('download');
+    await page.getByRole('button', { name, exact: true }).click();
+    return readFileSync(await (await waiting).path());
+  };
+  await expect(page.getByTestId('head-check')).toContainText('未发现', { timeout: 20_000 });
+  const plain = (await save('面壳 STL')).length;
+
+  await enable.check();
+  await setTo('单边装配间隙', '0');
+  await expect(page.getByText('每侧孔径 5 mm')).toBeVisible();
+  await expect(report).toContainText('孔周围最薄', { timeout: 20_000 });
+  const holed = (await save('面壳 STL')).length;
+  // Not larger: the cut also merges triangles inside flat faces.
+  expect(holed).not.toBe(plain);
+  const project = await save('保存');
+
+  await setTo('磁铁厚度', '10');
+  await expect(report).toContainText('空间不足', { timeout: 20_000 });
+  await expect(page.getByRole('button', { name: '面壳 STL' })).toBeDisabled();
+  await page.getByRole('button', { name: '撤销' }).click();
+  await expect(page.getByLabel('磁铁厚度')).toHaveValue('2');
+  await expect(report).toContainText('孔周围最薄', { timeout: 20_000 });
+  // Cutting again starts from the uncut head, so the file is the same size.
+  expect((await save('面壳 STL')).length).toBe(holed);
+
+  await page.getByRole('button', { name: '重置' }).click();
+  // Reset restores the shape. Physical settings stay, like the face height.
+  await expect(enable).toBeChecked();
+  await enable.uncheck();
+  await page.getByTestId('import-head-project').setInputFiles({ name: 'a.json', mimeType: 'application/json', buffer: project });
+  await expect(enable).toBeChecked();
+  await expect(page.getByLabel('单边装配间隙')).toHaveValue('0');
+  expect(errors).toEqual([]);
+});

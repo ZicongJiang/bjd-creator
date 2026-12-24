@@ -8,6 +8,8 @@ export interface Cage {
   mate?: number[];
 }
 
+type Vec = [number, number, number];
+
 /** Control cage of the face shell plus the default control lines of each editable region. */
 export interface HeadRig extends Cage {
   format: 'bjd-head-rig';
@@ -16,7 +18,9 @@ export interface HeadRig extends Cage {
   nameZh: string;
   defaultHeightMm: number;
   /** The back of the skull. `open` is the direction that takes it off. */
-  cap?: Cage & { open: [number, number, number] };
+  cap?: Cage & { open: Vec };
+  /** The flat plane where face and cap meet, and the magnet centers in it. */
+  interface?: { normal: Vec; offset: number; magnets: Vec[] };
   /** Vertices that never move: the inner wall and the rims of its openings. */
   locked: number[];
   /** Distance from the locked vertices, in cage units, over which weights fade in. */
@@ -61,6 +65,9 @@ export const CATEGORIES: { nameZh: string; regions: { id: string; nameZh: string
 
 export const isOpenRegion = (id: string): boolean => HEAD_CONTROLS.some((c) => c.region === id);
 
+/** Subdivision steps of everything that is exported. */
+export const EXPORT_LEVEL = 2;
+
 /** Displacement in millimetres, by control id and by the doll's own side. */
 export type HeadValues = Record<string, Record<Side, number>>;
 
@@ -70,6 +77,9 @@ export const zeroValues = (): HeadValues =>
 export class RigError extends Error {}
 
 const MAX_VERTICES = 60_000;
+
+const isVec = (v: unknown): v is Vec => Array.isArray(v) && v.length === 3 && v.every((x) => Number.isFinite(x));
+const isUnit = (v: unknown): boolean => isVec(v) && Math.abs(Math.hypot(...v) - 1) < 1e-3;
 
 /** Validate one cage and return its vertex count. */
 function checkCage({ vertices, quads, mate = [] }: Partial<Cage>): number {
@@ -95,13 +105,19 @@ export function parseRig(text: string): HeadRig {
   if (typeof data !== 'object' || data === null || data.format !== 'bjd-head-rig' || data.version !== 2) {
     throw new RigError('不是头模包，或版本不支持');
   }
-  const { quads, locked, guard, regions, cap, id, nameZh, defaultHeightMm } = data;
+  const { quads, locked, guard, regions, cap, interface: joint, id, nameZh, defaultHeightMm } = data;
   const count = checkCage(data);
   const isIndex = (i: unknown): boolean => Number.isInteger(i) && (i as number) >= 0 && (i as number) < count;
   if (cap !== undefined) {
     checkCage(cap);
-    if (!Array.isArray(cap.open) || cap.open.length !== 3 || !(Math.abs(Math.hypot(...cap.open) - 1) < 1e-3)) {
+    if (!isUnit(cap.open)) {
       throw new RigError('头模包的后盖方向不合法');
+    }
+  }
+  if (joint !== undefined) {
+    if (!cap || !isUnit(joint.normal) || !Number.isFinite(joint.offset) || !Array.isArray(joint.magnets) || joint.magnets.length > 16
+      || !joint.magnets.every((c) => isVec(c) && Math.abs(c.reduce((sum, x, k) => sum + x * joint.normal[k]!, 0) - joint.offset) < 1e-4)) {
+      throw new RigError('头模包的接口平面不合法');
     }
   }
   if (typeof id !== 'string' || typeof nameZh !== 'string' || typeof defaultHeightMm !== 'number'

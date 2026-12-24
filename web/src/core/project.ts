@@ -1,5 +1,6 @@
 import Ajv from 'ajv';
 import type { RegionSet } from '../head/field';
+import type { Magnets } from '../head/magnets';
 import type { Stretch } from '../head/rig';
 import schema from '../../../schemas/project.schema.json';
 import assetsJson from '../../../schemas/assets.json';
@@ -48,7 +49,7 @@ export interface Project {
   symmetry: boolean;
   fit: Fit;
   /** Set only for LOCAL-HEAD. */
-  rig?: { id: string; heightMm: number; regions?: RegionSet; stretch?: Stretch };
+  rig?: { id: string; heightMm: number; regions?: RegionSet; stretch?: Stretch; magnets?: Magnets };
   view: {
     camera: 'front' | 'side' | 'back' | 'three-quarter';
     projection: 'ortho' | 'perspective';

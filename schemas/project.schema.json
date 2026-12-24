@@ -72,6 +72,19 @@
           "required": ["width", "depth", "length"],
           "properties": { "width": { "type": "number", "minimum": 0.8, "maximum": 1.2 }, "depth": { "type": "number", "minimum": 0.8, "maximum": 1.2 }, "length": { "type": "number", "minimum": 0.8, "maximum": 1.2 } }
         },
+        "magnets": {
+          "description": "Magnet holes in real millimetres, independent of the head's proportions.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "radius", "thickness", "gap", "floor"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "radius": { "type": "number", "minimum": 0.5, "maximum": 10 },
+            "thickness": { "type": "number", "minimum": 0.5, "maximum": 10 },
+            "gap": { "description": "Added to the radius.", "type": "number", "minimum": 0, "maximum": 1 },
+            "floor": { "description": "Extra depth behind the magnet.", "type": "number", "minimum": 0, "maximum": 3 }
+          }
+        },
         "regions": {
           "description": "Control lines and reach by region and side, such as brow_ridge_L. Missing in files saved before 2026-12-23.",
           "type": "object",

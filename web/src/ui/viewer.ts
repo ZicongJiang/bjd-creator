@@ -8,6 +8,7 @@ import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeome
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { TriMesh } from '../core/stl';
 import { inTriangle, type Anchor, type HeadMesh } from '../head/rig';
+import type { PartMesh } from '../head/magnets';
 import type { PartMeshes } from '../production/run';
 import type { Project } from '../core/project';
 
@@ -50,6 +51,8 @@ export class Viewer {
   /** Face shell with everything drawn on it, and the cap. Each moves as one when exploded. */
   private readonly face = new Group();
   private head: { face: Skin; cap: Skin | null } | null = null;
+  /** Finished parts with magnet holes. While shown, they stand in for the smooth skins. */
+  private cut: Mesh[] = [];
   private headHeight = 80;
   private headExplode = 0;
   private readonly strips: LineSegments2[] = [];
@@ -162,6 +165,31 @@ export class Viewer {
     this.production.position.y = -topMm / 2;
     this.head.face.update(face, colors, showCage);
     if (cap) this.head.cap?.update(cap, null, showCage);
+    this.render();
+  }
+
+  /** Show parts with real holes, or null for the uncut head. The skins stay for picking. */
+  setCut(parts: { face: PartMesh; cap: PartMesh } | null, faceColors: Float32Array | null): void {
+    for (const old of this.cut.splice(0)) {
+      old.removeFromParent();
+      old.geometry.dispose();
+      (old.material as MeshStandardMaterial).dispose();
+    }
+    if (!this.head) return;
+    this.head.face.mesh.visible = !parts;
+    if (this.head.cap) this.head.cap.mesh.visible = !parts;
+    if (parts && this.head.cap) {
+      for (const [group, { view }, colors] of [[this.face, parts.face, faceColors], [this.head.cap.group, parts.cap, null]] as const) {
+        const geometry = new BufferGeometry();
+        geometry.setAttribute('position', new BufferAttribute(view.positions, 3));
+        geometry.setAttribute('normal', new BufferAttribute(view.normals, 3));
+        geometry.setAttribute('color', new BufferAttribute(colors ?? view.positions.map((_, i) => SKIN[i % 3]!), 3));
+        geometry.setIndex(new BufferAttribute(view.indices, 1));
+        const mesh = new Mesh(geometry, skinMaterial());
+        this.cut.push(mesh);
+        group.add(mesh);
+      }
+    }
     this.render();
   }
 
@@ -304,7 +332,10 @@ function toGeometry(data: TriMesh): BufferGeometry {
   return geometry;
 }
 
-const SKIN = [0.66, 0.6, 0.54] as const;
+export const SKIN = [0.66, 0.6, 0.54] as const;
+const skinMaterial = (): MeshStandardMaterial => new MeshStandardMaterial({
+  color: '#ffffff', vertexColors: true, roughness: 0.6, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2,
+});
 
 /** One part of the head as drawn: smooth skin with a sharp edge around the mating surface. */
 class Skin {
@@ -328,9 +359,7 @@ class Skin {
       this.triangles[i] = copy;
     }
     this.copies = Uint32Array.from(copyOf.keys());
-    this.mesh = new Mesh(new BufferGeometry(), new MeshStandardMaterial({
-      color: '#ffffff', vertexColors: true, roughness: 0.6, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2,
-    }));
+    this.mesh = new Mesh(new BufferGeometry(), skinMaterial());
     this.mesh.geometry.setIndex(new BufferAttribute(this.triangles, 1));
     this.lines = new LineSegments(new BufferGeometry(), new LineBasicMaterial({ color: '#1d3b38', transparent: true, opacity: 0.6 }));
     this.lines.geometry.setIndex(new BufferAttribute(lines, 1));

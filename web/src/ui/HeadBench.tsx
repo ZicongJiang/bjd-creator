@@ -3,28 +3,29 @@ import { createProject, parseProject, productionKey, serializeProject, type Proj
 import { writeBinaryStl } from '../core/stl';
 import type { HeadCheck } from '../head/check';
 import { defaultRegions, RegionField, regionsError, type RegionSet } from '../head/field';
+import { DEFAULT_MAGNETS, FLAT_MM, MAGNET_LIMITS, MIN_WALL_MM, type Hole, type Magnets } from '../head/magnets';
 import { MAX_HALF, MIN_HALF, moveEnd, setStraight, type ControlLines } from '../head/lines';
 import {
-  CATEGORIES, deform, HEAD_CONTROLS, HeadModel, headScale, isOpenRegion, MAX_STRETCH, MIN_STRETCH, NO_STRETCH, parseRig,
-  pointAt, RANGE_MM, scaled, toCage, toLevel, WHOLE, writeObj, type Anchor, type HeadMesh, type HeadRig, type HeadValues, type Side, type Stretch, type Weights,
+  CATEGORIES, deform, EXPORT_LEVEL, HEAD_CONTROLS, HeadModel, headScale, isOpenRegion, MAX_STRETCH, MIN_STRETCH, NO_STRETCH, parseRig,
+  pointAt, RANGE_MM, scaled, toCage, toLevel, WHOLE, writeObj, type Anchor, type HeadMesh, type HeadRig, type HeadValues, type Scale, type Side, type Stretch, type Weights,
 } from '../head/rig';
 import { startJob } from '../production/client';
 import { download } from './download';
 import { useProjectHistory } from './history';
-import { Viewer, type CameraName, type Handle } from './viewer';
+import { SKIN, Viewer, type CameraName, type Handle } from './viewer';
 
 const CAMERAS: [CameraName, string][] = [['front', '正面'], ['side', '侧面'], ['three-quarter', '45°'], ['back', '后面']];
 const SIDES: [Side, string][] = [['L', '左'], ['R', '右']];
-/** Subdivision steps of the preview. Export always uses EXPORT_LEVEL. */
+/** Subdivision steps of the preview. */
 const PRECISIONS: [number, string][] = [[1, '低'], [2, '标准'], [3, '高']];
-const EXPORT_LEVEL = 2;
 const LINES = [['h', '横线', '#0b3d91', '横向'], ['v', '竖线', '#8a1c7c', '纵向']] as const;
+const MAGNET_FIELDS: [Exclude<keyof Magnets, 'enabled'>, string][] =
+  [['radius', '磁铁半径'], ['thickness', '磁铁厚度'], ['gap', '单边装配间隙'], ['floor', '孔底余量']];
 const STRETCH: [keyof Stretch, string, string][] = [['length', '长度', '上下'], ['width', '宽度', '左右'], ['depth', '深度', '前后']];
-const SKIN = [0.66, 0.6, 0.54] as const;
 
 function headProject(model: HeadModel): Project {
   const { id, defaultHeightMm: heightMm } = model.rig;
-  return { ...createProject('LOCAL-HEAD'), rig: { id, heightMm, regions: defaultRegions(model), stretch: NO_STRETCH }, view: { camera: 'three-quarter', projection: 'ortho' } };
+  return { ...createProject('LOCAL-HEAD'), rig: { id, heightMm, regions: defaultRegions(model), stretch: NO_STRETCH, magnets: DEFAULT_MAGNETS }, view: { camera: 'three-quarter', projection: 'ortho' } };
 }
 
 function valuesOf(project: Project): HeadValues {
@@ -40,6 +41,7 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
   const { heightMm } = project.rig!;
   const regions = project.rig!.regions!;
   const stretch = project.rig!.stretch!;
+  const magnets = project.rig!.magnets!;
   const values = useMemo(() => valuesOf(project), [project]);
 
   const [precision, setPrecision] = useState(EXPORT_LEVEL);
@@ -48,10 +50,17 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
   const cap = model.cap?.mesh(precision) ?? null;
   const weights = useMemo(() => field.weights(regions, precision), [field, regions, precision]);
   const scale = useMemo(() => headScale(rig, heightMm, stretch), [rig, heightMm, stretch]);
+  /** Way the cap comes off, stretched with the head so that it still does not catch. */
+  const open = useMemo((): [number, number, number] => {
+    const way = (rig.cap?.open ?? [0, 1, 0]).map((x, k) => x * scale[k]!);
+    return way.map((x) => x / Math.hypot(...way)) as [number, number, number];
+  }, [rig, scale]);
   const box = useMemo(() => unitBox(model), [model]);
   const [explode, setExplode] = useState(0);
   const explodeRef = useRef(explode);
   explodeRef.current = explode;
+  const openRef = useRef(open);
+  openRef.current = open;
 
   const host = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -63,7 +72,6 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
   const [showOriginal, setShowOriginal] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [check, setCheck] = useState<{ key: string; result: HeadCheck } | null>(null);
-  const [heightText, setHeightText] = useState(String(rig.defaultHeightMm));
 
   const key = productionKey(project);
   const current = check?.key === key ? check.result : null;
@@ -77,12 +85,11 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
 
   useEffect(() => {
     viewer.current?.initHead(skin, cap, cageLines(cage, skin), model.cap && cap && cageLines(model.cap.mesh(0), cap));
-    viewer.current?.explodeHead(explodeRef.current, rig.cap?.open ?? [0, 1, 0]);
-  }, [skin, cage, cap, model, rig]);
-  useEffect(() => viewer.current?.explodeHead(explode, rig.cap?.open ?? [0, 1, 0]), [explode, rig]);
+    viewer.current?.explodeHead(explodeRef.current, openRef.current);
+  }, [skin, cage, cap, model]);
+  useEffect(() => viewer.current?.explodeHead(explode, open), [explode, open]);
 
   useEffect(() => {
-    setHeightText(String(heightMm));
     viewer.current?.setHeadHeight(heightMm);
   }, [heightMm]);
 
@@ -119,18 +126,23 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
     viewer.current?.setLines(traces.map(({ color, points }) => ({ color, points: points.map((p) => p && place(p)) })), handles);
   }, [traces, positions, skin]);
 
+  const cut = current?.magnets ?? null;
+  useEffect(() => {
+    viewer.current?.setCut(cut, cut && showLines && activeRegion ? cutColors(model, field.weights(regions, EXPORT_LEVEL), values, scale, cut.face.view.positions) : null);
+  }, [cut, skin, cap, showLines, activeRegion, model, field, regions, values, scale]);
+
   const latest = useRef({ values, regions });
   latest.current = { values, regions };
   useEffect(() => {
     let stop: (() => void) | null = null;
     const timer = setTimeout(() => {
-      stop = startJob({ mode: 'head', rig, ...latest.current, heightMm, stretch }, (reply) => {
+      stop = startJob({ mode: 'head', rig, ...latest.current, heightMm, stretch, magnets }, (reply) => {
         if (reply.type === 'head') setCheck({ key, result: reply.result });
         else if (reply.type === 'error') setMessage(`检查失败：${reply.message}`);
       });
     }, 250);
     return () => { clearTimeout(timer); stop?.(); };
-  }, [key, rig, heightMm, stretch]);
+  }, [key, rig, heightMm, stretch, magnets]);
 
   /** The side adjusted last. Turning symmetry on copies it to the other side. */
   const lastSide = useRef<Side>('L');
@@ -185,10 +197,12 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
   };
   const setStretch = (axis: keyof Stretch, value: number): void =>
     edit(`stretch-${axis}`, (p) => ({ ...p, rig: { ...p.rig!, stretch: { ...p.rig!.stretch!, [axis]: value } } }));
-  const applyHeight = (): void => {
-    const value = Number(heightText.replace(',', '.'));
-    if (!(value >= 10 && value <= 400)) { setHeightText(String(heightMm)); return; }
+  const setHeight = (value: number): void => {
     edit('height', (p) => ({ ...p, rig: { ...p.rig!, heightMm: value } }));
+    commit();
+  };
+  const setMagnets = (change: Partial<Magnets>): void => {
+    edit('magnets', (p) => ({ ...p, rig: { ...p.rig!, magnets: { ...p.rig!.magnets!, ...change } } }));
     commit();
   };
   const importProject = async (file: File | undefined): Promise<void> => {
@@ -206,7 +220,7 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
       const saved = old ? undefined : loaded.rig.regions;
       const problem = saved && regionsError(saved, model);
       if (problem) throw new Error(problem);
-      edit('import', () => ({ ...loaded, rig: { ...loaded.rig!, regions: saved ?? initial.rig!.regions!, stretch: loaded.rig!.stretch ?? NO_STRETCH } }));
+      edit('import', () => ({ ...loaded, rig: { ...loaded.rig!, regions: saved ?? initial.rig!.regions!, stretch: loaded.rig!.stretch ?? NO_STRETCH, magnets: loaded.rig!.magnets ?? DEFAULT_MAGNETS } }));
       commit();
       setMessage(saved ? null : '这个工程来自旧版本。滑块数值已恢复，控制线用默认值，外形会有变化。');
     } catch (cause) {
@@ -214,7 +228,11 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
     }
   };
 
-  const fineParts = (): { name: string; positions: Float64Array; faces: Uint32Array }[] => {
+  const fineParts = (): { name: string; positions: Float32Array | Float64Array; faces: Uint32Array }[] => {
+    if (cut) return [['face', cut.face], ['cap', cut.cap]].map(([name, mesh]) => {
+      const { positions: p, indices } = mesh as typeof cut.face;
+      return { name: `${rig.id}_${name as string}`, positions: p, faces: indices };
+    });
     const face = model.mesh(EXPORT_LEVEL);
     const back = model.cap?.mesh(EXPORT_LEVEL);
     return [
@@ -234,8 +252,8 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
     ], 4), 'text/plain');
   };
 
+  const sound = current !== null && current.crossings === 0 && current.folded === 0 && current.interfaceMm < FLAT_MM;
   const sides = project.symmetry ? ([['L', '']] as [Side, string][]) : SIDES;
-  const open = activeRegion;
 
   return (
     <div className="bench head-bench">
@@ -254,7 +272,7 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
 
       <section className="stage">
         <div className="canvas" ref={host} />
-        {current && !current.ok && <div className="clash" role="status">当前组合会穿模或翻面，请减小位移</div>}
+        {current && !current.ok && <div className="clash" role="status">{sound ? '磁铁孔会穿透模型，请减小磁铁尺寸' : '当前组合会穿模或翻面，请减小位移'}</div>}
         {message && <div className="alert" role="alert">{message}<button onClick={() => setMessage(null)}>关闭</button></div>}
       </section>
 
@@ -292,8 +310,8 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
               <p className="muted">{cap ? '面壳和后盖一起缩放' : '整个头一起缩放'}，范围 80%–120%。眼眶、颈口和壁厚也会随之改变，装眼珠和连接身体前请重新核对。双击滑块复位。</p>
             </>
           )}
-          {!open && category.nameZh !== WHOLE && <p className="muted">这一类还不能调整。</p>}
-          {open && HEAD_CONTROLS.filter((c) => c.region === open.id).map((control) => sides.map(([side, name]) => {
+          {!activeRegion && category.nameZh !== WHOLE && <p className="muted">这一类还不能调整。</p>}
+          {activeRegion && HEAD_CONTROLS.filter((c) => c.region === activeRegion.id).map((control) => sides.map(([side, name]) => {
             const id = `${control.id}_${side}`;
             const mm = values[control.id]![side];
             return (
@@ -307,23 +325,23 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
               </div>
             );
           }))}
-          {open && sides.map(([side, name]) => LINES.map(([which, , , title]) => {
+          {activeRegion && sides.map(([side, name]) => LINES.map(([which, , , title]) => {
             const id = `half_${which}_${side}`;
-            const { half } = regions[`${open.id}_${side}`]![which];
+            const { half } = regions[`${activeRegion.id}_${side}`]![which];
             const setHalf = (value: number): void =>
-              setLines(open.id, side, `half-${which}`, (lines) => ({ ...lines, [which]: { ...lines[which], half: value } }));
+              setLines(activeRegion.id, side, `half-${which}`, (lines) => ({ ...lines, [which]: { ...lines[which], half: value } }));
             const hint = `权重降到一半的位置，占${title}控制线的比例。越大越饱满，越小越集中`;
             return (
               <div className="control" key={id}>
                 <label htmlFor={id} title={hint}>{title}分布{name}</label>
                 <input id={id} type="range" min={MIN_HALF} max={MAX_HALF} step={0.01} value={half} title={hint}
                   onChange={(e) => setHalf(+e.target.value)} onPointerUp={commit} onKeyUp={commit} onBlur={commit}
-                  onDoubleClick={() => { setHalf(rig.regions[open.id]![which].half); commit(); }} />
+                  onDoubleClick={() => { setHalf(rig.regions[activeRegion.id]![which].half); commit(); }} />
                 <output data-testid={id}>{Math.round(half * 100)}%</output>
               </div>
             );
           }))}
-          {open && (
+          {activeRegion && (
             <>
               <p className="muted">位移单位 mm，向上、向外、向前为正。分布越大越饱满，越小越集中。双击滑块复位。{!project.symmetry && '左右以娃自身为准，正面看时左侧在画面右边。'}</p>
               <div className="row">
@@ -337,8 +355,8 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
                   <div className="row">
                     {sides.map(([side, name]) => LINES.map(([which, title]) => (
                       <label key={side + which}>
-                        <input type="checkbox" checked={regions[`${open.id}_${side}`]![which].straight}
-                          onChange={(e) => { setLines(open.id, side, 'straight', (lines) => setStraight(lines, which, e.target.checked)); commit(); }} /> {title}{name}保持直线
+                        <input type="checkbox" checked={regions[`${activeRegion.id}_${side}`]![which].straight}
+                          onChange={(e) => { setLines(activeRegion.id, side, 'straight', (lines) => setStraight(lines, which, e.target.checked)); commit(); }} /> {title}{name}保持直线
                       </label>
                     )))}
                   </div>
@@ -351,21 +369,33 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
         <details>
           <summary>尺寸、检查和导出</summary>
           <h2>实际尺寸</h2>
-          <div className="control">
-            <label htmlFor="height">面壳高度</label>
-            <input id="height" inputMode="decimal" value={heightText} onChange={(e) => setHeightText(e.target.value)}
-              onBlur={applyHeight} onKeyDown={(e) => { if (e.key === 'Enter') applyHeight(); }} />
-            <span>mm</span>
-          </div>
+          <MmField id="height" label="面壳高度" value={heightMm} limits={[10, 400]} onApply={setHeight} />
           <p className="muted">原文件没有单位，默认 {rig.defaultHeightMm} mm 是假设值。请改成下巴到面壳最高点的实测高度。</p>
 
           <h2>穿模检查</h2>
           {current ? (
             <div data-testid="head-check">
-              <p className={current.ok ? 'ok' : 'warn'}>{current.ok ? '眉骨区域未发现穿模或翻面' : `发现 ${current.crossings} 处穿插、${current.folded} 个翻面`}</p>
+              <p className={sound ? 'ok' : 'warn'}>{sound ? '眉骨区域未发现穿模或翻面' : `发现 ${current.crossings} 处穿插、${current.folded} 个翻面`}</p>
               <p className="muted">最薄处 {current.wallMm.toFixed(2)} mm，原始 {current.baseWallMm.toFixed(2)} mm（{current.samples} 点抽样，未计入眼珠）</p>
             </div>
           ) : <p className="muted">检查中…</p>}
+
+          {rig.interface && (
+            <>
+              <h2>磁铁孔</h2>
+              <label><input type="checkbox" checked={magnets.enabled} onChange={(e) => setMagnets({ enabled: e.target.checked })} /> 启用磁铁孔</label>
+              {magnets.enabled && (
+                <>
+                  {MAGNET_FIELDS.map(([name, label]) => (
+                    <MmField key={name} id={`magnet-${name}`} label={label} value={magnets[name]} limits={MAGNET_LIMITS[name]}
+                      onApply={(value) => setMagnets({ [name]: value })} />
+                  ))}
+                  <p className="muted">每侧孔径 {mm2(2 * (magnets.radius + magnets.gap))} mm，孔深 {mm2(magnets.thickness + magnets.floor)} mm。面壳和后盖各装一块，尺寸不随头部比例改变。</p>
+                  {cut ? <MagnetReport holes={cut.holes} /> : <p className="muted">{current ? '请先解决穿模，再生成磁铁孔。' : '正在生成磁铁孔…'}</p>}
+                </>
+              )}
+            </>
+          )}
 
           <h2>导出</h2>
           <div className="row">
@@ -374,7 +404,7 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
             {cap && <button disabled={!current?.ok} onClick={() => exportStl(1)}>后盖 STL</button>}
             <button onClick={exportCage}>控制网格 OBJ</button>
           </div>
-          <p className="muted">精细模型由控制网格细分得到，固定用“标准”精度。细分会把接缝以外的硬边变圆。面壳和后盖的配合面完全贴合，没有留打印间隙，暂时不能用于试装。</p>
+          <p className="muted">精细模型由控制网格细分得到，固定用“标准”精度。细分会把接缝以外的硬边变圆。面壳和后盖的配合面完全贴合，没有留打印间隙，暂时不能用于试装。{rig.interface && (magnets.enabled ? '精细 OBJ 和 STL 带磁铁孔，控制网格不带。' : '当前导出不带磁铁孔。')}</p>
           <p><a href="#models">其他模型和测试件</a></p>
         </details>
       </aside>
@@ -395,6 +425,59 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
       </footer>
     </div>
   );
+}
+
+const mm2 = (x: number): string => String(+x.toFixed(2));
+
+/** A number in millimetres that applies on Enter or when the field loses focus. */
+function MmField({ id, label, value, limits: [min, max], onApply }: {
+  id: string; label: string; value: number; limits: readonly [number, number]; onApply: (value: number) => void;
+}) {
+  const [text, setText] = useState(String(value));
+  useEffect(() => setText(String(value)), [value]);
+  const apply = (): void => {
+    const next = Number(text.replace(',', '.'));
+    if (text.trim() === '' || !(next >= min && next <= max)) setText(String(value));
+    else if (next !== value) onApply(next);
+  };
+  return (
+    <div className="control">
+      <label htmlFor={id}>{label}</label>
+      <input id={id} inputMode="decimal" value={text} title={`${min}–${max} mm`} onChange={(e) => setText(e.target.value)}
+        onBlur={apply} onKeyDown={(e) => { if (e.key === 'Enter') apply(); }} />
+      <span>mm</span>
+    </div>
+  );
+}
+
+function MagnetReport({ holes }: { holes: Hole[] }) {
+  const name = ({ part, magnet }: Hole): string => `${part === 'face' ? '面壳' : '后盖'}${['后侧', '前侧'][magnet] ?? magnet + 1}`;
+  const through = holes.filter((h) => h.wallMm === 0);
+  const thin = holes.filter((h) => h.wallMm > 0 && h.wallMm < MIN_WALL_MM);
+  const least = Math.min(...holes.map((h) => h.wallMm));
+  return (
+    <div data-testid="magnet-check">
+      {through.length > 0 && <p className="warn">空间不足：{through.map(name).join('、')}的磁铁孔会穿透模型。请减小半径或厚度，导出已停用。</p>}
+      {thin.length > 0 && <p className="warn">壁厚不足：{thin.map((h) => `${name(h)} ${h.wallMm.toFixed(2)} mm`).join('、')}，低于 {MIN_WALL_MM} mm。</p>}
+      {least >= MIN_WALL_MM && <p className="ok">孔周围最薄 {least.toFixed(2)} mm</p>}
+    </div>
+  );
+}
+
+/** Heat map for the cut face. Cutting keeps every other vertex exactly where it was. */
+function cutColors(model: HeadModel, weights: Weights, values: HeadValues, scale: Scale, cut: Float32Array): Float32Array {
+  const mesh = model.mesh(EXPORT_LEVEL);
+  const p = new Float32Array(deform(mesh, values, scale, weights));
+  const colors = skinColors(mesh, weights);
+  const key = (a: Float32Array, i: number): string => `${a[i]},${a[i + 1]},${a[i + 2]}`;
+  const at = new Map<string, number>();
+  for (const v of weights.moving) at.set(key(p, v * 3), v * 3);
+  const out = cut.map((_, i) => SKIN[i % 3]!);
+  for (let i = 0; i < cut.length; i += 3) {
+    const from = at.get(key(cut, i));
+    if (from !== undefined) out.set(colors.subarray(from, from + 3), i);
+  }
+  return out;
 }
 
 /** Size of the assembled head in cage units, measured on the exported shape. */
