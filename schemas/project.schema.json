@@ -73,10 +73,10 @@
           "properties": { "width": { "type": "number", "minimum": 0.8, "maximum": 1.2 }, "depth": { "type": "number", "minimum": 0.8, "maximum": 1.2 }, "length": { "type": "number", "minimum": 0.8, "maximum": 1.2 } }
         },
         "magnets": {
-          "description": "Magnet holes in real millimetres, independent of the head's proportions.",
+          "description": "Magnet holes in real millimetres, independent of the head's proportions. Without a radius or thickness, it follows heightMm.",
           "type": "object",
           "additionalProperties": false,
-          "required": ["enabled", "radius", "thickness", "gap", "floor"],
+          "required": ["enabled", "gap", "floor"],
           "properties": {
             "enabled": { "type": "boolean" },
             "radius": { "type": "number", "minimum": 0.5, "maximum": 10 },

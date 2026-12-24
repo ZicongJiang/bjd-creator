@@ -3,7 +3,7 @@ import { createProject, parseProject, productionKey, serializeProject, type Proj
 import { writeBinaryStl } from '../core/stl';
 import type { HeadCheck } from '../head/check';
 import { defaultRegions, RegionField, regionsError, type RegionSet } from '../head/field';
-import { DEFAULT_MAGNETS, FLAT_MM, MAGNET_LIMITS, MIN_WALL_MM, type Hole, type Magnets } from '../head/magnets';
+import { DEFAULT_MAGNETS, FLAT_MM, MAGNET_LIMITS, magnetSizes, MIN_WALL_MM, type Hole, type Magnets, type MagnetSettings } from '../head/magnets';
 import { MAX_HALF, MIN_HALF, moveEnd, setStraight, type ControlLines } from '../head/lines';
 import {
   CATEGORIES, deform, EXPORT_LEVEL, HEAD_CONTROLS, HeadModel, headScale, isOpenRegion, MAX_STRETCH, MIN_STRETCH, NO_STRETCH, parseRig,
@@ -41,7 +41,8 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
   const { heightMm } = project.rig!;
   const regions = project.rig!.regions!;
   const stretch = project.rig!.stretch!;
-  const magnets = project.rig!.magnets!;
+  const saved = project.rig!.magnets!;
+  const magnets = useMemo(() => magnetSizes(saved, heightMm), [saved, heightMm]);
   const values = useMemo(() => valuesOf(project), [project]);
 
   const [precision, setPrecision] = useState(EXPORT_LEVEL);
@@ -201,7 +202,7 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
     edit('height', (p) => ({ ...p, rig: { ...p.rig!, heightMm: value } }));
     commit();
   };
-  const setMagnets = (change: Partial<Magnets>): void => {
+  const setMagnets = (change: Partial<MagnetSettings>): void => {
     edit('magnets', (p) => ({ ...p, rig: { ...p.rig!, magnets: { ...p.rig!.magnets!, ...change } } }));
     commit();
   };
@@ -388,9 +389,10 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
                 <>
                   {MAGNET_FIELDS.map(([name, label]) => (
                     <MmField key={name} id={`magnet-${name}`} label={label} value={magnets[name]} limits={MAGNET_LIMITS[name]}
-                      onApply={(value) => setMagnets({ [name]: value })} />
+                      onApply={(value) => setMagnets({ [name]: value })}
+                      onClear={name === 'radius' || name === 'thickness' ? () => setMagnets({ [name]: undefined }) : undefined} />
                   ))}
-                  <p className="muted">每侧孔径 {mm2(2 * (magnets.radius + magnets.gap))} mm，孔深 {mm2(magnets.thickness + magnets.floor)} mm。面壳和后盖各装一块，尺寸不随头部比例改变。</p>
+                  <p className="muted">每侧孔径 {mm2(2 * (magnets.radius + magnets.gap))} mm，孔深 {mm2(magnets.thickness + magnets.floor)} mm。面壳和后盖各装一块，尺寸不随头部比例改变。半径和厚度默认按面壳高度等比给出，填了自己的数值就不再变，清空可恢复默认。</p>
                   {cut ? <MagnetReport holes={cut.holes} /> : <p className="muted">{current ? '请先解决穿模，再生成磁铁孔。' : '正在生成磁铁孔…'}</p>}
                 </>
               )}
@@ -430,14 +432,19 @@ export function HeadBench({ rig, onOpenRig }: { rig: HeadRig; onOpenRig: (rig: H
 const mm2 = (x: number): string => String(+x.toFixed(2));
 
 /** A number in millimetres that applies on Enter or when the field loses focus. */
-function MmField({ id, label, value, limits: [min, max], onApply }: {
+function MmField({ id, label, value, limits: [min, max], onApply, onClear }: {
   id: string; label: string; value: number; limits: readonly [number, number]; onApply: (value: number) => void;
+  /** Called when the field is emptied, if that means something. */
+  onClear?: () => void;
 }) {
   const [text, setText] = useState(String(value));
   useEffect(() => setText(String(value)), [value]);
   const apply = (): void => {
     const next = Number(text.replace(',', '.'));
-    if (text.trim() === '' || !(next >= min && next <= max)) setText(String(value));
+    if (text.trim() === '') {
+      setText(String(value));
+      onClear?.();
+    } else if (!(next >= min && next <= max)) setText(String(value));
     else if (next !== value) onApply(next);
   };
   return (

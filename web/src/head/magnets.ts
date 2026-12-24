@@ -13,7 +13,10 @@ export interface Magnets {
   floor: number;
 }
 
-export const DEFAULT_MAGNETS: Magnets = { enabled: false, radius: 2.5, thickness: 2, gap: 0.1, floor: 0.2 };
+/** What a project stores. Without a radius or thickness of its own, the magnet follows the face height. */
+export type MagnetSettings = Omit<Magnets, 'radius' | 'thickness'> & Partial<Pick<Magnets, 'radius' | 'thickness'>>;
+
+export const DEFAULT_MAGNETS: MagnetSettings = { enabled: false, gap: 0.1, floor: 0.2 };
 /** Allowed input, by field. */
 export const MAGNET_LIMITS = { radius: [0.5, 10], thickness: [0.5, 10], gap: [0, 1], floor: [0, 3] } as const;
 /** Walls around a hole thinner than this get a warning. A provisional value, not a tested tolerance. */
@@ -21,6 +24,20 @@ export const MIN_WALL_MM = 1;
 /** The interface counts as flat within this distance. */
 export const FLAT_MM = 0.01;
 const SEGMENTS = 128;
+
+/**
+ * Fill in the sizes the user has not set: radius 2.5 mm and thickness 2 mm on an
+ * 80 mm face, in proportion for other heights. The head's stretch plays no part.
+ */
+export function magnetSizes(settings: MagnetSettings, heightMm: number): Magnets {
+  const fit = (ratio: number, [min, max]: readonly [number, number]): number =>
+    Math.min(max, Math.max(min, Math.round(heightMm * ratio * 10) / 10));
+  return {
+    ...settings,
+    radius: settings.radius ?? fit(2.5 / 80, MAGNET_LIMITS.radius),
+    thickness: settings.thickness ?? fit(2 / 80, MAGNET_LIMITS.thickness),
+  };
+}
 
 export interface Hole {
   part: 'face' | 'cap';

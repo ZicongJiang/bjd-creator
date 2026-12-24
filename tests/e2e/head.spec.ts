@@ -243,6 +243,14 @@ test('magnet holes follow real sizes, warn, and survive save, undo and reset', a
   // Cutting again starts from the uncut head, so the file is the same size.
   expect((await save('面壳 STL')).length).toBe(holed);
 
+  // Magnet sizes follow the face height, except those the user has set.
+  await setTo('磁铁半径', '3');
+  await setTo('面壳高度', '120');
+  await expect(page.getByLabel('磁铁厚度')).toHaveValue('3');
+  await expect(page.getByLabel('磁铁半径')).toHaveValue('3');
+  await setTo('磁铁半径', '');
+  await expect(page.getByLabel('磁铁半径')).toHaveValue('3.8');
+
   await page.getByRole('button', { name: '重置' }).click();
   // Reset restores the shape. Physical settings stay, like the face height.
   await expect(enable).toBeChecked();

@@ -5,7 +5,7 @@ import { createProject, parseProject, productionKey, serializeProject } from '..
 import { checkHead, type HeadCheck } from '../web/src/head/check';
 import { defaultRegions, RegionField, regionsError, type RegionSet } from '../web/src/head/field';
 import type { TriMesh } from '../web/src/core/stl';
-import { cutMagnets, DEFAULT_MAGNETS, FLAT_MM, interfaceError, magnetFrames, MIN_WALL_MM, type Magnets } from '../web/src/head/magnets';
+import { cutMagnets, DEFAULT_MAGNETS, FLAT_MM, interfaceError, magnetFrames, magnetSizes, MIN_WALL_MM, type Magnets } from '../web/src/head/magnets';
 import { linePoint, moveEnd, setStraight, weightField, type ControlLines } from '../web/src/head/lines';
 import { deform, HEAD_CONTROLS, HeadModel, headScale, NO_STRETCH, parseRig, pointAt, RigError, scaled, toCage, toLevel, writeObj, zeroValues, type HeadRig, type HeadValues, type Scale } from '../web/src/head/rig';
 import { blockRig } from './head-helper';
@@ -18,7 +18,7 @@ beforeAll(async () => {
 
 const set = (id: string, L: number, R = L): HeadValues => ({ ...zeroValues(), [id]: { L, R } });
 
-const checkDefault = (rig: HeadRig, values: HeadValues): HeadCheck => checkHead(m, rig, defaultRegions(new HeadModel(rig)), values, 80, NO_STRETCH, DEFAULT_MAGNETS);
+const checkDefault = (rig: HeadRig, values: HeadValues): HeadCheck => checkHead(m, rig, defaultRegions(new HeadModel(rig)), values, 80, NO_STRETCH, magnetSizes(DEFAULT_MAGNETS, 80));
 
 /** 80 mm per cage unit in every direction. */
 const MM80: Scale = [80, 80, 80];
@@ -355,6 +355,17 @@ describe('head rig, published model', () => {
           expect(volume({ face, cap }[part]) - volume(first[part])).toBeCloseTo(2 * hole, 0);
           expect(volume(again[part])).toBeCloseTo(volume(first[part]), 6);
         }
+      });
+
+      it('follow the face height until the user sets a size', () => {
+        const size = (settings: object, height: number): number[] => {
+          const { radius, thickness } = magnetSizes({ ...DEFAULT_MAGNETS, ...settings }, height);
+          return [radius, thickness];
+        };
+        expect(size({}, 80)).toEqual([2.5, 2]);
+        expect(size({}, 160)).toEqual([5, 4]);
+        expect(size({}, 10)).toEqual([0.5, 0.5]);
+        expect(size({ radius: 3 }, 160)).toEqual([3, 4]);
       });
 
       it('report thin walls and holes that break through', () => {
