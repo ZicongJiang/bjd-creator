@@ -44,10 +44,10 @@ blender -b --factory-startup --disable-autoexec --python-exit-code 1 \
 生成双击就能打开的单文件页面：
 
 ```bash
-HEAD_RIG=assets/头模.rig.json npm run build:standalone
+npm run build:standalone
 ```
 
-结果在 `dist-standalone/index.html`。页面里含有头模数据，公开前先确认授权。
+结果在 `dist-standalone/index.html`，内含网站上的青岚头模，断网也能用。想默认打开别的头模，在命令前加 `HEAD_RIG=assets/头模.rig.json`；那样页面里会含有该头模的数据，公开前先确认授权。
 
 ## 目录
 
